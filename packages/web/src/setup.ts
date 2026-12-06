@@ -147,7 +147,8 @@ export function sanitizeSetup(raw: unknown): SessionSetup {
     bars: Math.round(num(value.bars, MIN_SYNTHETIC_BARS, MAX_SYNTHETIC_BARS, base.bars)),
     seed: Math.round(num(value.seed, 0, 0xffffffff, base.seed)),
     stress: value.stress === true,
-    dataSource: value.dataSource === "imported" ? "imported" : "synthetic",
+    // Imported bars live in memory for the active session only; never restore "imported" across reloads.
+    dataSource: "synthetic",
     rulesMode:
       value.rulesMode === "none" || value.rulesMode === "preset" || value.rulesMode === "custom"
         ? value.rulesMode
@@ -223,7 +224,9 @@ export function readStoredSetup(): SessionSetup {
 
 export function writeStoredSetup(setup: SessionSetup): void {
   try {
-    localStorage.setItem(SETUP_KEY, JSON.stringify(setup));
+    const persisted: SessionSetup =
+      setup.dataSource === "imported" ? { ...setup, dataSource: "synthetic" } : setup;
+    localStorage.setItem(SETUP_KEY, JSON.stringify(persisted));
   } catch {
     // Storage is optional; the session still runs.
   }

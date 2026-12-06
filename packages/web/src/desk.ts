@@ -35,11 +35,9 @@ import {
   quoteOpen,
   replaySession,
   randomSeed,
-  resampleBars,
   reviewMetrics,
   resolvedMaxDrawdownUsd,
   resolvedTakerBps,
-  seriesTimeframeMin,
   simpleMovingAverage,
   syntheticFunding,
   syntheticMarks,
@@ -68,6 +66,8 @@ import {
   type ChartOverlay,
   type IndicatorStroke,
 } from "./chart.ts";
+import { paneTimeframeChoices, practiceSourceMin, resolvePaneBars } from "./chart-timeframe.ts";
+import { commitBarAction } from "./session-actions.ts";
 import {
   PRACTICE_INTRO_MS,
   cancelPracticeIntro,
@@ -232,20 +232,9 @@ type DeskState = {
   splitChart: boolean;
   /** Phone drawer (order ticket + blotter) is open. */
   drawerOpen: boolean;
-  primaryTf: SyntheticTimeframe;
-  secondaryTf: SyntheticTimeframe;
+  primaryTf: number;
+  secondaryTf: number;
 };
-
-/** Spacing the generator actually wrote, or null when the series is not that timeframe. */
-function practiceSourceMin(
-  series: readonly Bar[],
-  setupMin: SyntheticTimeframe,
-): SyntheticTimeframe | null {
-  if (series.length < 2) {
-    return setupMin;
-  }
-  return seriesTimeframeMin(series) === setupMin ? setupMin : null;
-}
 
 type Attrs = Record<string, string>;
 
@@ -763,42 +752,46 @@ export function mountDesk(root: HTMLElement): void {
 
   /** Generate the data. The first playback of that set counts 3-2-1, then the bars advance. */
   const beginSession = (setup: SessionSetup): void => {
-    writeStoredSetup(setup);
-    state.setup = setup;
-    sessionPreset = presetFor(setup);
+    const resolvedSetup: SessionSetup =
+      setup.dataSource === "imported" && state.importedBars.length === 0
+        ? { ...setup, dataSource: "synthetic" }
+        : setup;
+    writeStoredSetup(resolvedSetup);
+    state.setup = resolvedSetup;
+    sessionPreset = presetFor(resolvedSetup);
     const allowed = setupMarkets(sessionPreset);
-    state.market = allowed.includes(setup.market)
-      ? setup.market
+    state.market = allowed.includes(resolvedSetup.market)
+      ? resolvedSetup.market
       : (allowed[0] ?? SAMPLE_MARKETS[0]);
     {
       state.leverage = Math.min(state.leverage, leverageCap(sessionPreset, state.market));
     }
     state.series =
-      setup.dataSource === "imported" && state.importedBars.length > 0
+      resolvedSetup.dataSource === "imported" && state.importedBars.length > 0
         ? state.importedBars
         : syntheticSeries({
             market: state.market,
-            seed: setup.seed,
-            bars: setup.bars,
-            timeframeMin: setup.timeframeMin,
-            stress: setup.stress,
+            seed: resolvedSetup.seed,
+            bars: resolvedSetup.bars,
+            timeframeMin: resolvedSetup.timeframeMin,
+            stress: resolvedSetup.stress,
           });
-    if (setup.dataSource !== "imported") {
+    if (resolvedSetup.dataSource !== "imported") {
       state.dataLabel = null;
     }
     state.funding =
       sessionPreset?.costModel === "funding" && sessionPreset.fundingRatePerHour !== null
         ? syntheticFunding({
-            seed: setup.seed,
+            seed: resolvedSetup.seed,
             bars: state.series.length,
-            timeframeMin: setup.timeframeMin,
+            timeframeMin: resolvedSetup.timeframeMin,
             meanPerHour: sessionPreset.fundingRatePerHour,
             intervalHours: sessionPreset.fundingIntervalHours ?? 8,
           })
         : [];
     {
       const { index } = syntheticMarks({
-        seed: setup.seed,
+        seed: resolvedSetup.seed,
         closes: state.series.map((bar) => bar.close),
       });
       // The account, the fills and the chart must read the same price. A smoothed
@@ -806,16 +799,23 @@ export function mountDesk(root: HTMLElement): void {
       state.marks = state.series.map((bar) => bar.close);
       state.indexSeries = index;
     }
-    const sourceMin = setup.timeframeMin;
-    state.primaryTf = timeframeSupported(sourceMin, state.primaryTf) ? state.primaryTf : sourceMin;
-    state.secondaryTf = timeframeSupported(sourceMin, state.secondaryTf)
-      ? state.secondaryTf
-      : sourceMin;
+    const sourceMin = practiceSourceMin(state.series, resolvedSetup.timeframeMin);
+    if (sourceMin !== null) {
+      state.primaryTf = timeframeSupported(sourceMin, state.primaryTf)
+        ? state.primaryTf
+        : sourceMin;
+      state.secondaryTf = timeframeSupported(sourceMin, state.secondaryTf)
+        ? state.secondaryTf
+        : sourceMin;
+    } else {
+      state.primaryTf = resolvedSetup.timeframeMin;
+      state.secondaryTf = resolvedSetup.timeframeMin;
+    }
     state.screen = "play";
     // A scored round pays taker fees, not a 25 bp impact on every fill: twenty
     // round trips would cost more than the whole drawdown allowance.
     resetSession();
-    const key = dataKey({ ...setup, market: state.market });
+    const key = dataKey({ ...resolvedSetup, market: state.market });
     if (countdownPending(key)) {
       armIntro(key);
     } else {
@@ -838,10 +838,83 @@ export function mountDesk(root: HTMLElement): void {
     });
 
   let chartPlacements: ChartPlacement[] = [];
+  let pointerGuard = false;
+  let renderQueued = false;
+
+  const syncFocusedControl = (
+    node: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
+  ): void => {
+    switch (node.id) {
+      case "stop-loss":
+        state.stopLossText = node.value;
+        break;
+      case "take-profit":
+        state.takeProfitText = node.value;
+        break;
+      case "order-price":
+        state.orderPriceText = node.value;
+        break;
+      case "leverage":
+        if (node instanceof HTMLInputElement && Number.isFinite(node.valueAsNumber)) {
+          state.leverage = clampInt(
+            node.valueAsNumber,
+            TEACHING_MIN_LEVERAGE,
+            leverageCap(preset(), state.market),
+            state.leverage,
+          );
+        }
+        break;
+      case "max-slip":
+        if (
+          node instanceof HTMLInputElement &&
+          Number.isFinite(node.valueAsNumber) &&
+          node.valueAsNumber >= MIN_SLIP_TOLERANCE_BPS &&
+          node.valueAsNumber <= MAX_SLIP_TOLERANCE_BPS
+        ) {
+          state.slipToleranceBps = Math.round(node.valueAsNumber);
+        }
+        break;
+      case "est-slip":
+        if (
+          node instanceof HTMLInputElement &&
+          Number.isFinite(node.valueAsNumber) &&
+          node.valueAsNumber >= 0 &&
+          node.valueAsNumber <= MAX_REALIZED_IMPACT_BPS
+        ) {
+          state.realizedImpactBps = Math.round(node.valueAsNumber);
+        }
+        break;
+      default:
+        break;
+    }
+  };
 
   const render = (): void => {
+    if (pointerGuard) {
+      renderQueued = true;
+      return;
+    }
+    renderQueued = false;
     const active = document.activeElement;
-    const restore = active instanceof HTMLInputElement && root.contains(active) ? active.id : "";
+    const focusedControl =
+      (active instanceof HTMLInputElement ||
+        active instanceof HTMLTextAreaElement ||
+        active instanceof HTMLSelectElement) &&
+      root.contains(active)
+        ? active
+        : null;
+    const restore = focusedControl?.id ?? "";
+    const selectionStart =
+      focusedControl instanceof HTMLInputElement || focusedControl instanceof HTMLTextAreaElement
+        ? focusedControl.selectionStart
+        : null;
+    const selectionEnd =
+      focusedControl instanceof HTMLInputElement || focusedControl instanceof HTMLTextAreaElement
+        ? focusedControl.selectionEnd
+        : null;
+    if (focusedControl !== null) {
+      syncFocusedControl(focusedControl);
+    }
     document.documentElement.lang = state.lang;
     applyDocumentTheme(state.theme);
     // Keep the live stage in the document so a press-drag or pinch survives this paint.
@@ -869,11 +942,61 @@ export function mountDesk(root: HTMLElement): void {
     releaseDetachedCharts();
     if (restore.length > 0) {
       const next = root.querySelector(`#${CSS.escape(restore)}`);
-      if (next instanceof HTMLInputElement) {
+      if (
+        next instanceof HTMLInputElement ||
+        next instanceof HTMLTextAreaElement ||
+        next instanceof HTMLSelectElement
+      ) {
+        if (
+          focusedControl instanceof HTMLInputElement &&
+          next instanceof HTMLInputElement &&
+          focusedControl.type === "number"
+        ) {
+          next.value = focusedControl.value;
+        }
         next.focus();
+        if (
+          (next instanceof HTMLInputElement || next instanceof HTMLTextAreaElement) &&
+          selectionStart !== null &&
+          selectionEnd !== null
+        ) {
+          try {
+            next.setSelectionRange(selectionStart, selectionEnd);
+          } catch {
+            // Number and range inputs do not support selection ranges.
+          }
+        }
       }
     }
   };
+
+  const flushDeferredRender = (): void => {
+    if (!pointerGuard) {
+      return;
+    }
+    pointerGuard = false;
+    if (renderQueued) {
+      setTimeout(() => {
+        if (!pointerGuard && renderQueued) {
+          renderQueued = false;
+          render();
+        }
+      }, 0);
+    }
+  };
+
+  document.addEventListener("pointerdown", (event) => {
+    const target = event.target;
+    if (
+      target instanceof Element &&
+      target.closest("button, input, select, textarea, a, label") !== null &&
+      target.closest(".chart-stage") === null
+    ) {
+      pointerGuard = true;
+    }
+  });
+  document.addEventListener("pointerup", flushDeferredRender);
+  document.addEventListener("pointercancel", flushDeferredRender);
 
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && state.drawerOpen) {
@@ -886,18 +1009,7 @@ export function mountDesk(root: HTMLElement): void {
     if (state.endedAt !== null || state.countdown !== null) {
       return;
     }
-    state.actions = [...state.actions.filter((item) => item.barIndex <= state.cursor), action];
-    // Same-bar replacements: a new open should not stack on an older open at this bar
-    // unless a close sits between them. Drop a previous same-kind action at this bar.
-    const kept: SessionAction[] = [];
-    for (const item of state.actions) {
-      const replaced =
-        item !== action && item.barIndex === action.barIndex && item.kind === action.kind;
-      if (!replaced) {
-        kept.push(item);
-      }
-    }
-    state.actions = kept.filter((item) => item.barIndex <= state.cursor);
+    state.actions = commitBarAction(state.actions, action, state.cursor);
     settleEnd();
     render();
   };
@@ -1199,9 +1311,12 @@ export function mountDesk(root: HTMLElement): void {
     }
     const setup = state.setup;
     const rules = setup.custom;
-    const loadLive = async (pair: LivePair): Promise<void> => {
+    const loadLive = async (
+      pair: LivePair,
+      timeframeMin: SyntheticTimeframe = state.setup.timeframeMin,
+    ): Promise<void> => {
       try {
-        const bars = await fetchLiveKlines(pair, setup.timeframeMin, 500);
+        const bars = await fetchLiveKlines(pair, timeframeMin, 500);
         if (bars.length === 0) {
           toast(t("live.error"), "warn");
           return;
@@ -1232,6 +1347,14 @@ export function mountDesk(root: HTMLElement): void {
       });
       button.addEventListener("click", () => {
         state.setup = { ...state.setup, timeframeMin: minutes };
+        if (state.setup.dataSource === "imported" && (state.dataLabel ?? "").endsWith("live")) {
+          const pairName = (state.dataLabel ?? "").split("·")[0] ?? "";
+          if (isLivePair(pairName)) {
+            render();
+            void loadLive(pairName, minutes);
+            return;
+          }
+        }
         render();
       });
       tfRow.append(button);
@@ -2004,15 +2127,15 @@ export function mountDesk(root: HTMLElement): void {
   }
 
   function mountTimeframeChips(
-    source: SyntheticTimeframe | null,
-    selected: SyntheticTimeframe | null,
-    onSelect: (minutes: SyntheticTimeframe) => void,
+    source: number | null,
+    selected: number | null,
+    onSelect: (minutes: number) => void,
   ): HTMLElement {
     const row = el("div", {
       className: "pane-toolbar",
       attrs: { role: "group", "aria-label": t("chart.timeframe") },
     });
-    for (const minutes of SYNTHETIC_TIMEFRAMES_MIN) {
+    for (const minutes of paneTimeframeChoices(source)) {
       const supported = source !== null && timeframeSupported(source, minutes);
       const current = minutes === selected;
       const button = el("button", {
@@ -2070,23 +2193,23 @@ export function mountDesk(root: HTMLElement): void {
         : { ...previewBar, ...formingSnapshot(previewBar, state.formingPart) };
     const painted = preview === null ? closed : [...closed, preview];
 
-    const mountPane = (paneIndex: number, requested: SyntheticTimeframe, showLegend: boolean) => {
-      const selected =
-        source === null ? null : timeframeSupported(source, requested) ? requested : source;
-      const closedView =
-        source === null || selected === null ? null : resampleBars(closed, source, selected);
-      const view =
-        closedView === null || source === null || selected === null
-          ? null
-          : preview === null
-            ? closedView
-            : (resampleBars(painted, source, selected) ?? closedView);
-      const closes = closedView === null ? [] : closedView.map((bar) => bar.close);
+    const mountPane = (paneIndex: number, requested: number, showLegend: boolean) => {
+      const resolved = resolvePaneBars({
+        closed,
+        painted,
+        sourceMin: source,
+        requestedMin: requested,
+        hasPreview: preview !== null,
+      });
+      const selected = resolved.selectedMin;
+      const closedView = resolved.closedBars;
+      const view = resolved.displayBars;
+      const closes = closedView.map((bar) => bar.close);
       // Indicators use the closed resample. A new preview candle takes the last slot.
-      const previewExtra = view !== null && closedView !== null && view.length > closedView.length;
+      const previewExtra = view.length > closedView.length;
       const closedWindow = previewExtra ? Math.max(1, CHART_WINDOW - 1) : CHART_WINDOW;
       const from = Math.max(0, closes.length - closedWindow);
-      const drawn = view === null ? [] : view.slice(from);
+      const drawn = view.slice(from);
       const overlays: ChartOverlay[] = [];
       for (const instance of state.movingAverages) {
         if (!instance.visible) {
@@ -2098,7 +2221,7 @@ export function mountDesk(root: HTMLElement): void {
         });
       }
       const bands: ChartBand[] = [];
-      const closedBars = closedView ?? [];
+      const closedBars = closedView;
       const pushChannel = (points: readonly ChannelPoint[], stroke: IndicatorStroke): void => {
         if (points.length === 0) {
           return;
@@ -2134,7 +2257,7 @@ export function mountDesk(root: HTMLElement): void {
         pushChannel(donchianChannels(closedBars, DEFAULT_CHANNEL_PERIOD), "short");
       }
       const labelTf = selected === null ? t("chart.tfUnsupported") : formatTimeframe(selected);
-      const seriesKey = `${dataKey({ ...state.setup, market: state.market })}:${selected ?? "none"}:${paneIndex}`;
+      const seriesKey = `${dataKey({ ...state.setup, market: state.market })}:${selected ?? "raw"}:${paneIndex}`;
       const stage = connectedChartHost(seriesKey) ?? el("div", { className: "chart-stage" });
       const slot = el("div", { attrs: { "data-chart-slot": seriesKey } });
       chartPlacements.push({
@@ -2154,11 +2277,9 @@ export function mountDesk(root: HTMLElement): void {
             formatTime: (timeMs) => formatBarTime(timeMs, locale()),
             seriesKey,
             // Counts the forming preview. Pause removes that one bar and keeps the zoom.
-            endIndex: view === null || view.length === 0 ? 0 : view.length - 1,
+            endIndex: view.length === 0 ? 0 : view.length - 1,
           });
-          if (view === null) {
-            stage.append(el("p", { className: "chart-empty", text: t("chart.tfUnsupported") }));
-          } else if (view.length === 0) {
+          if (view.length === 0) {
             stage.append(el("p", { className: "chart-empty", text: t("chart.tfEmpty") }));
           }
           if (showLegend) {
@@ -2183,10 +2304,18 @@ export function mountDesk(root: HTMLElement): void {
         }
         render();
       });
+      if (source !== null && source !== state.setup.timeframeMin) {
+        chips.append(
+          el("span", {
+            className: "hint pane-source",
+            text: formatTimeframe(source),
+          }),
+        );
+      }
       chips.append(
         el("span", {
           className: "pane-count",
-          text: view === null ? "" : `${t("replay.bar")} ${view.length}`,
+          text: `${t("replay.bar")} ${view.length}`,
         }),
       );
       return el(
@@ -2246,7 +2375,7 @@ export function mountDesk(root: HTMLElement): void {
       el("div", { className: "chart-toolbar" }, [
         el("span", {
           className: "chip is-current",
-          text: `${sampleMarketLabel(state.lang, state.market)} · ${formatTimeframe(state.setup.timeframeMin)} · ${t("setup.seed")} ${state.setup.seed}`,
+          text: `${sampleMarketLabel(state.lang, state.market)} · ${formatTimeframe(source ?? state.setup.timeframeMin)} · ${t("setup.seed")} ${state.setup.seed}`,
         }),
         split,
         indicators,
@@ -2900,7 +3029,7 @@ export function mountDesk(root: HTMLElement): void {
       const link = el("a", {
         className: "source-link",
         text: `${t("rules.sources")} ${index + 1}`,
-        attrs: { href: url, rel: "noreferrer" },
+        attrs: { href: url, target: "_blank", rel: "noreferrer noopener" },
       });
       return el("li", {}, [link]);
     });
@@ -3213,7 +3342,7 @@ export function mountDesk(root: HTMLElement): void {
     const source = el("a", {
       className: "source-link",
       text: t("footer.source"),
-      attrs: { href: SOURCE_URL, rel: "noreferrer" },
+      attrs: { href: SOURCE_URL, target: "_blank", rel: "noreferrer noopener" },
     });
     source.dataset.license = "AGPL-3.0-or-later";
     return el("div", { className: "colophon" }, [

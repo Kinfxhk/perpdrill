@@ -51,7 +51,7 @@ function open(
   barIndex: number,
   powerPct: 25 | 50 | 75 | 100,
   side: "long" | "short" = "long",
-): SessionAction {
+): Extract<SessionAction, { kind: "open" }> {
   return {
     kind: "open",
     barIndex,
@@ -254,5 +254,51 @@ describe("replay", () => {
     }
     expect(series[1]?.open).toBeLessThan(series[1]?.close ?? 0);
     expect(series[6]?.close).toBeLessThan(series[6]?.open ?? 0);
+  });
+
+  it("updates brackets on same-side adds when provided and preserves them when null", () => {
+    const series = [bar(0, 100), bar(3_600_000, 105), bar(7_200_000, 110)];
+    const frame = replaySession({
+      market: "SYNTH-IDX1",
+      series,
+      preset: null,
+      actions: [
+        { ...open(0, 25, "long"), stopLoss: 95, takeProfit: 120 },
+        { ...open(1, 25, "long"), stopLoss: 98, takeProfit: 140 },
+        { ...open(2, 25, "long"), stopLoss: null, takeProfit: null },
+      ],
+      cursor: 2,
+    });
+    expect(frame.position).not.toBeNull();
+    expect(frame.position?.stopLoss).toBe(98);
+    expect(frame.position?.takeProfit).toBe(140);
+  });
+
+  it("floors isolatedMargin at zero and liquidates when carry exhausts margin", () => {
+    const series = [bar(0, 100), bar(3_600_000, 100)];
+    const highSwap = preset({
+      costModel: "swap",
+      swapDailyRatePct: 500,
+      takerBps: 0,
+      maxDrawdownPct: 100,
+      profitTargetPct: null,
+      dailyLossLimitPct: null,
+    });
+    const frame = replaySession({
+      market: "SYNTH-IDX1",
+      series,
+      preset: highSwap,
+      actions: [open(0, 100, "long")],
+      cursor: 1,
+    });
+    expect(frame.liquidated).toBe(true);
+    expect(frame.position).toBeNull();
+    expect(frame.cash).toBeGreaterThanOrEqual(0);
+    expect(frame.equity).toBeGreaterThanOrEqual(0);
+    const liqFill = frame.fills.find((f) => f.kind === "liquidation");
+    expect(liqFill).toBeDefined();
+    expect(liqFill?.pricePnl).toBeLessThanOrEqual(0);
+    expect(liqFill?.pricePnl).toBeGreaterThanOrEqual(-10_000);
+    expect(frame.carryPaid).toBeCloseTo(10_000, 6);
   });
 });

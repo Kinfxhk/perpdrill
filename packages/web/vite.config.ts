@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vite";
 
 const contentSecurityPolicy =
-  "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'";
+  "default-src 'self'; connect-src 'self' https://data-api.binance.vision; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'";
 
 const presetsDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../presets");
 
