@@ -280,6 +280,8 @@ export function layoutCandles(input: {
   readonly priceOf: (y: number) => number;
   readonly plotLeft: number;
   readonly plotRight: number;
+  readonly floorPrice: number;
+  readonly zoomedSpan: number;
 } {
   const ratio = deviceRatio(input.pixelRatio);
   const plotLeft = input.padLeft;
@@ -401,7 +403,15 @@ export function layoutCandles(input: {
     return floorPrice + ((inv - bottomMargin) * zoomedSpan) / (internal - 1);
   };
 
-  return { candles: laid, yOf, priceOf, plotLeft, plotRight: plotLeft + plotWidth };
+  return {
+    candles: laid,
+    yOf,
+    priceOf,
+    plotLeft,
+    plotRight: plotLeft + plotWidth,
+    floorPrice,
+    zoomedSpan,
+  };
 }
 
 function px(value: number): string {
@@ -1397,25 +1407,19 @@ export function mountChart(
     }
     root.append(indicators);
 
-    // Price scale: five evenly spaced labels on the right edge, from visible bars.
-    let hiPrice = Number.NEGATIVE_INFINITY;
-    let loPrice = Number.POSITIVE_INFINITY;
-    for (let index = visible.from; index <= visible.to; index += 1) {
-      const candle = input.candles[index];
-      if (candle === undefined) {
-        continue;
-      }
-      if (finitePrice(candle.high)) {
-        hiPrice = Math.max(hiPrice, candle.high);
-      }
-      if (finitePrice(candle.low)) {
-        loPrice = Math.min(loPrice, candle.low);
-      }
-    }
-    if (Number.isFinite(hiPrice) && Number.isFinite(loPrice) && hiPrice > loPrice) {
+    // Price scale: five evenly spaced labels on the right edge, across the zoomed pane span.
+    if (
+      input.candles.length > 0 &&
+      Number.isFinite(laid.floorPrice) &&
+      Number.isFinite(laid.zoomedSpan) &&
+      laid.zoomedSpan > 0
+    ) {
       for (let step = 0; step <= 4; step += 1) {
-        const price = loPrice + ((hiPrice - loPrice) * step) / 4;
+        const price = laid.floorPrice + (laid.zoomedSpan * step) / 4;
         const y = laid.yOf(price);
+        if (y < 0 || y > height) {
+          continue;
+        }
         root.append(
           svg("line", {
             class: "price-grid",

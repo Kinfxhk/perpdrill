@@ -13,7 +13,11 @@ const series: readonly Bar[] = [
   bar(3, 109, 120, 100, 112),
 ];
 
-function limit(barIndex: number, price: number, side: "long" | "short" = "long"): SessionAction {
+function limit(
+  barIndex: number,
+  price: number,
+  side: "long" | "short" = "long",
+): Extract<SessionAction, { kind: "limit" }> {
   return {
     kind: "limit",
     barIndex,
@@ -26,7 +30,11 @@ function limit(barIndex: number, price: number, side: "long" | "short" = "long")
   };
 }
 
-function stop(barIndex: number, price: number, side: "long" | "short" = "long"): SessionAction {
+function stop(
+  barIndex: number,
+  price: number,
+  side: "long" | "short" = "long",
+): Extract<SessionAction, { kind: "stop" }> {
   return {
     kind: "stop",
     barIndex,
@@ -141,5 +149,117 @@ describe("limit and stop orders", () => {
     expect(frame.position?.side).toBe("short");
     expect(frame.position?.entry).toBe(112);
     expect(frame.fills[0]?.kind).toBe("limit");
+  });
+
+  it("fills a marketable buy limit at the bar open rather than the worse limit price", () => {
+    const custom: readonly Bar[] = [bar(0, 100, 102, 98, 100), bar(1, 100, 102, 99, 101)];
+    const atOpen100 = replaySession({
+      market: "SYNTH-IDX1",
+      series: custom,
+      preset: null,
+      actions: [limit(0, 110)],
+      cursor: 1,
+    });
+    expect(atOpen100.fills[0]?.kind).toBe("limit");
+    expect(atOpen100.fills[0]?.price).toBe(100);
+    expect(atOpen100.position?.entry).toBe(100);
+
+    const gappedSeries: readonly Bar[] = [bar(0, 100, 102, 98, 100), bar(1, 90, 95, 89, 92)];
+    const atOpen90 = replaySession({
+      market: "SYNTH-IDX1",
+      series: gappedSeries,
+      preset: null,
+      actions: [limit(0, 100)],
+      cursor: 1,
+    });
+    expect(atOpen90.fills[0]?.kind).toBe("limit");
+    expect(atOpen90.fills[0]?.price).toBe(90);
+    expect(atOpen90.position?.entry).toBe(90);
+  });
+
+  it("rejects a pending stop at placement when realized impact exceeds tolerance", () => {
+    const frame = run(
+      [
+        {
+          kind: "stop",
+          barIndex: 0,
+          side: "long",
+          leverage: 10,
+          powerPct: 25,
+          price: 108,
+          slipToleranceBps: 50,
+          realizedImpactBps: 75,
+        },
+      ],
+      1,
+    );
+    expect(frame.pendingOrders).toHaveLength(0);
+    expect(frame.rejects).toContainEqual({ barIndex: 0, reason: "impact-over-tolerance" });
+  });
+
+  it("removes a triggered pending order and records a reject when quoting fails", () => {
+    // Bar 1 closes at mark 90 (while low stays above liq 95) so closing consumes the full margin,
+    // leaving cash at 0 without freezing the account. Bar 2 triggers the pending limit and fails.
+    const customSeries: readonly Bar[] = [
+      bar(0, 100, 100, 100, 100),
+      bar(1, 100, 100, 96, 100),
+      bar(2, 100, 100, 90, 95),
+    ];
+    const marks = [100, 90, 95];
+    const frame = replaySession({
+      market: "SYNTH-IDX1",
+      series: customSeries,
+      marks,
+      preset: null,
+      actions: [
+        {
+          kind: "open",
+          barIndex: 0,
+          side: "long",
+          leverage: 10,
+          powerPct: 100,
+          slipToleranceBps: 75,
+          realizedImpactBps: 0,
+        },
+        {
+          kind: "close",
+          barIndex: 1,
+          slipToleranceBps: 75,
+          realizedImpactBps: 0,
+        },
+        limit(1, 95),
+      ],
+      cursor: 2,
+    });
+    expect(frame.cash).toBe(0);
+    expect(frame.pendingOrders).toHaveLength(0);
+    expect(frame.rejects).toContainEqual({ barIndex: 2, reason: "insufficient-cash" });
+  });
+
+  it("stops out a limit fill on the same bar when adverse extreme hits stop, but not a stop-entry", () => {
+    const sameBarSeries: readonly Bar[] = [bar(0, 100, 102, 98, 100), bar(1, 105, 110, 90, 95)];
+    const limitWithStop = replaySession({
+      market: "SYNTH-IDX1",
+      series: sameBarSeries,
+      preset: null,
+      actions: [{ ...limit(0, 100), stopLoss: 99, realizedImpactBps: 0 }],
+      cursor: 1,
+    });
+    expect(limitWithStop.fills.map((f) => f.kind)).toEqual(["limit", "stop"]);
+    expect(limitWithStop.fills[0]?.price).toBe(100);
+    expect(limitWithStop.fills[1]?.price).toBe(99);
+    expect(limitWithStop.position).toBeNull();
+
+    // Stop-entry at 108 on bar 1 (open 105, high 110, low 90) with stopLoss 99 must NOT stop out on bar 1.
+    const stopWithStop = replaySession({
+      market: "SYNTH-IDX1",
+      series: sameBarSeries,
+      preset: null,
+      actions: [{ ...stop(0, 108), stopLoss: 99, realizedImpactBps: 0 }],
+      cursor: 1,
+    });
+    expect(stopWithStop.fills.map((f) => f.kind)).toEqual(["stop-entry"]);
+    expect(stopWithStop.position).not.toBeNull();
+    expect(stopWithStop.position?.entry).toBe(108);
   });
 });

@@ -45,8 +45,10 @@ describe("parseOhlcCsv", () => {
   });
 
   it("rejects inconsistent OHLC prices", () => {
-    const rows = Array.from({ length: 120 }, (_, index) => line(index * 60_000, 100));
-    rows[5] = "300000,100,90,95,100"; // high below the close
+    const rows = Array.from({ length: 120 }, (_, index) =>
+      line(1_700_000_000_000 + index * 60_000, 100),
+    );
+    rows[5] = "1700000300000,100,90,95,100"; // high below the close
     const parsed = parseOhlcCsv(rows.join("\n"));
     expect(parsed).toEqual({ ok: false, error: "prices" });
   });
@@ -55,5 +57,27 @@ describe("parseOhlcCsv", () => {
     const rows = Array.from({ length: 120 }, () => `1,2,3`);
     const parsed = parseOhlcCsv(rows.join("\n"));
     expect(parsed).toEqual({ ok: false, error: "columns" });
+  });
+
+  it("strips a leading UTF-8 BOM and parses 16-digit microsecond epochs", () => {
+    const rows = Array.from({ length: 120 }, (_, index) =>
+      line((1_700_000_000_000 + index * 60_000) * 1000, 100 + index),
+    );
+    const parsed = parseOhlcCsv(`\uFEFFtime,open,high,low,close,volume\n${rows.join("\n")}`);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.bars).toHaveLength(120);
+      expect(parsed.bars[0]?.timeMs).toBe(1_700_000_000_000);
+      expect(parsed.bars[1]?.timeMs).toBe(1_700_000_060_000);
+    }
+  });
+
+  it("returns a times error when a timestamp cannot be parsed", () => {
+    const rows = Array.from({ length: 120 }, (_, index) =>
+      line(1_700_000_000_000 + index * 60_000, 100),
+    );
+    rows[3] = "not-a-timestamp,100,101,99,100";
+    const parsed = parseOhlcCsv(rows.join("\n"));
+    expect(parsed).toEqual({ ok: false, error: "times" });
   });
 });

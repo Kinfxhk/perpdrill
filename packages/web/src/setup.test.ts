@@ -7,9 +7,11 @@ import {
   customPreset,
   dataKey,
   markCountdownPlayed,
+  readStoredSetup,
   sanitizeSetup,
   setupMarkets,
   takeFirstRun,
+  writeStoredSetup,
 } from "./setup.ts";
 
 describe("session setup", () => {
@@ -57,6 +59,23 @@ describe("session setup", () => {
     expect(preset.dailyLossLimitPct).toBeNull();
     expect(preset.dailyReset).toBeNull();
     expect(preset.costModel).toBe("swap");
+  });
+
+  it("normalizes imported dataSource to synthetic in sanitizeSetup and storage", () => {
+    expect(sanitizeSetup({ dataSource: "imported" }).dataSource).toBe("synthetic");
+    const store = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => store.set(key, value),
+    });
+    try {
+      const imported = { ...sanitizeSetup(null), dataSource: "imported" as const };
+      writeStoredSetup(imported);
+      expect(readStoredSetup().dataSource).toBe("synthetic");
+      expect(store.get("perpdrill.setup")).not.toContain('"imported"');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

@@ -2,6 +2,7 @@ import { PRACTICE_STARTING_BALANCE_USD, SAMPLE_BAR_MS, type MarketId } from "./c
 import {
   closePriceFromMark,
   fillPriceFromMark,
+  gateSlippage,
   quoteClose,
   quoteOpen,
   type RejectReason,
@@ -378,7 +379,8 @@ export function replaySession(input: SessionInput): Frame {
     // Isolated caps loss at the position's margin share; cross can draw on free cash.
     const marginShare = whole ? position.isolatedMargin : position.isolatedMargin * fraction;
     const maxLoss = marginMode === "cross" ? marginShare + cash : marginShare;
-    const pricePnl = Math.max(rawPnl, -maxLoss);
+    const capped = Math.max(0, maxLoss);
+    const pricePnl = Math.max(rawPnl, -capped);
     const netBeforeFee = marginShare + pricePnl;
     const feeCap =
       marginMode === "cross" ? Math.max(0, cash + netBeforeFee) : Math.max(0, netBeforeFee);
@@ -408,6 +410,72 @@ export function replaySession(input: SessionInput): Frame {
       position.initialMargin *= 1 - fraction;
       position.isolatedMargin -= marginShare;
       position.liqPrice = actualLiqPrice(position, marginMode, cash);
+    }
+  };
+
+  const runIntrabarExits = (index: number, bar: Bar, refPrice: number): void => {
+    if (position === null || liquidated || propBreach !== null) {
+      return;
+    }
+    const long = position.side === "long";
+    const worst = long ? bar.low : bar.high;
+    const best = long ? bar.high : bar.low;
+    const openedPastTarget =
+      position.takeProfit !== null &&
+      (long ? refPrice >= position.takeProfit : refPrice <= position.takeProfit);
+    const candidates: Trigger[] = [{ price: position.liqPrice, kind: "liquidation" }];
+    if (position.stopLoss !== null) {
+      candidates.push({ price: position.stopLoss, kind: "stop" });
+    }
+    const dailyPrice = floorPrice(dailyFloor());
+    if (dailyPrice !== null) {
+      candidates.push({ price: dailyPrice, kind: "daily" });
+    }
+    const maxPrice = floorPrice(maxFloor());
+    if (maxPrice !== null) {
+      candidates.push({ price: maxPrice, kind: "max-dd" });
+    }
+    // The first level touched on the way to the worst print wins.
+    const hit = candidates
+      .filter(
+        (item) => Number.isFinite(item.price) && (long ? worst <= item.price : worst >= item.price),
+      )
+      .sort((a, b) => (long ? b.price - a.price : a.price - b.price))[0];
+    if (openedPastTarget) {
+      exit(index, bar, "take-profit", refPrice);
+    } else if (hit !== undefined) {
+      // A gap through the trigger fills at the reference price.
+      const level = long ? Math.min(hit.price, refPrice) : Math.max(hit.price, refPrice);
+      // If that gap also passes liquidation, the venue liquidates first.
+      const kind = (long ? level <= position.liqPrice : level >= position.liqPrice)
+        ? "liquidation"
+        : hit.kind;
+      switch (kind) {
+        case "stop":
+          exit(index, bar, "stop", closePriceFromMark(level, position.side, position.impactBps));
+          break;
+        case "liquidation":
+          exit(index, bar, "liquidation", level);
+          liquidated = true;
+          break;
+        case "daily":
+        case "max-dd":
+          exit(index, bar, "breach", level);
+          propBreach = kind;
+          break;
+        default: {
+          const unexpected: never = kind;
+          throw new Error(`unexpected trigger ${String(unexpected)}`);
+        }
+      }
+    } else if (
+      position.takeProfit !== null &&
+      (long ? best >= position.takeProfit : best <= position.takeProfit)
+    ) {
+      const level = long
+        ? Math.max(position.takeProfit, refPrice)
+        : Math.min(position.takeProfit, refPrice);
+      exit(index, bar, "take-profit", level);
     }
   };
 
@@ -446,81 +514,32 @@ export function replaySession(input: SessionInput): Frame {
       if (cost > 0) {
         const fromCash = Math.max(0, Math.min(cash, cost));
         cash -= fromCash;
-        position.isolatedMargin -= cost - fromCash;
-        carryPaid += cost;
-        fundingPaid += funding;
+        const remaining = cost - fromCash;
+        const availableMargin = Math.max(0, position.isolatedMargin);
+        const fromMargin = Math.min(availableMargin, remaining);
+        position.isolatedMargin = availableMargin - fromMargin;
+        const unpaid = remaining - fromMargin;
+        const paid = fromCash + fromMargin;
+        carryPaid += paid;
+        fundingPaid += funding > 0 ? paid : funding;
+        if (unpaid > 0 || position.isolatedMargin <= maintenanceMargin(position.initialMargin)) {
+          exit(index, bar, "liquidation", bar.open);
+          liquidated = true;
+        } else {
+          position.liqPrice = actualLiqPrice(position, marginMode, cash);
+        }
       } else if (cost < 0) {
         cash += -cost;
         carryPaid += cost;
         fundingPaid += funding;
+        position.liqPrice = actualLiqPrice(position, marginMode, cash);
+      } else {
+        position.liqPrice = actualLiqPrice(position, marginMode, cash);
       }
-      position.liqPrice = actualLiqPrice(position, marginMode, cash);
     }
 
     // Intrabar: assume the adverse extreme prints before the favourable one.
-    if (position !== null && !liquidated && propBreach === null) {
-      const long = position.side === "long";
-      const worst = long ? bar.low : bar.high;
-      const best = long ? bar.high : bar.low;
-      const openedPastTarget =
-        position.takeProfit !== null &&
-        (long ? bar.open >= position.takeProfit : bar.open <= position.takeProfit);
-      const candidates: Trigger[] = [{ price: position.liqPrice, kind: "liquidation" }];
-      if (position.stopLoss !== null) {
-        candidates.push({ price: position.stopLoss, kind: "stop" });
-      }
-      const dailyPrice = floorPrice(dailyFloor());
-      if (dailyPrice !== null) {
-        candidates.push({ price: dailyPrice, kind: "daily" });
-      }
-      const maxPrice = floorPrice(maxFloor());
-      if (maxPrice !== null) {
-        candidates.push({ price: maxPrice, kind: "max-dd" });
-      }
-      // The first level touched on the way to the worst print wins.
-      const hit = candidates
-        .filter(
-          (item) =>
-            Number.isFinite(item.price) && (long ? worst <= item.price : worst >= item.price),
-        )
-        .sort((a, b) => (long ? b.price - a.price : a.price - b.price))[0];
-      if (openedPastTarget) {
-        exit(index, bar, "take-profit", bar.open);
-      } else if (hit !== undefined) {
-        // A gap through the trigger fills at the open.
-        const level = long ? Math.min(hit.price, bar.open) : Math.max(hit.price, bar.open);
-        // If that gap also passes liquidation, the venue liquidates first.
-        const kind = (long ? level <= position.liqPrice : level >= position.liqPrice)
-          ? "liquidation"
-          : hit.kind;
-        switch (kind) {
-          case "stop":
-            exit(index, bar, "stop", closePriceFromMark(level, position.side, position.impactBps));
-            break;
-          case "liquidation":
-            exit(index, bar, "liquidation", level);
-            liquidated = true;
-            break;
-          case "daily":
-          case "max-dd":
-            exit(index, bar, "breach", level);
-            propBreach = kind;
-            break;
-          default: {
-            const unexpected: never = kind;
-            throw new Error(`unexpected trigger ${String(unexpected)}`);
-          }
-        }
-      } else if (
-        position.takeProfit !== null &&
-        (long ? best >= position.takeProfit : best <= position.takeProfit)
-      ) {
-        const level = long
-          ? Math.max(position.takeProfit, bar.open)
-          : Math.min(position.takeProfit, bar.open);
-        exit(index, bar, "take-profit", level);
-      }
-    }
+    runIntrabarExits(index, bar, bar.open);
 
     // Working limit/stop orders trigger intrabar while the desk is flat.
     if (position === null && !liquidated && propBreach === null && pending.length > 0) {
@@ -529,7 +548,8 @@ export function replaySession(input: SessionInput): Frame {
         let fill: { price: number; impactBps: number } | null = null;
         if (order.kind === "limit") {
           if (long ? bar.low <= order.price : bar.high >= order.price) {
-            fill = { price: order.price, impactBps: 0 };
+            const price = long ? Math.min(order.price, bar.open) : Math.max(order.price, bar.open);
+            fill = { price, impactBps: 0 };
           }
         } else if (long ? bar.high >= order.price : bar.low <= order.price) {
           // A gap through the trigger fills at the open, like the bracket stop.
@@ -550,6 +570,8 @@ export function replaySession(input: SessionInput): Frame {
           realizedImpactBps: fill.impactBps,
         });
         if (!quote.ok) {
+          rejects.push({ barIndex: index, reason: quote.reason });
+          pending = pending.filter((item) => item !== order);
           continue;
         }
         cash -= quote.initialMargin + quote.fee;
@@ -582,6 +604,9 @@ export function replaySession(input: SessionInput): Frame {
           pricePnl: 0,
         });
         pending = pending.filter((item) => item !== order);
+        if (order.kind === "limit") {
+          runIntrabarExits(index, bar, quote.fillPrice);
+        }
         break;
       }
     }
@@ -673,6 +698,12 @@ export function replaySession(input: SessionInput): Frame {
             position.isolatedMargin += quote.initialMargin;
             position.leverage = action.leverage;
             position.impactBps = action.realizedImpactBps;
+            if (action.stopLoss !== undefined && action.stopLoss !== null) {
+              position.stopLoss = action.stopLoss;
+            }
+            if (action.takeProfit !== undefined && action.takeProfit !== null) {
+              position.takeProfit = action.takeProfit;
+            }
             position.liqPrice = actualLiqPrice(position, marginMode, cash);
           } else {
             position = {
@@ -733,6 +764,11 @@ export function replaySession(input: SessionInput): Frame {
           }
           if (!bracketValid(action.side, action.price, action)) {
             rejects.push({ barIndex: index, reason: "invalid-bracket" });
+            continue;
+          }
+          const slip = gateSlippage(action);
+          if (slip !== null) {
+            rejects.push({ barIndex: index, reason: slip });
             continue;
           }
           pending.push({

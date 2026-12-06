@@ -62,4 +62,12 @@ describe("desk i18n", () => {
       }
     }
   });
+
+  it("uses fee-only wording for review.fees across all five locales", () => {
+    expect(translate("en", "review.fees")).toBe("Fees");
+    expect(translate("zh-Hant", "review.fees")).toBe("手續費");
+    expect(translate("zh-Hans", "review.fees")).toBe("手续费");
+    expect(translate("ja", "review.fees")).toBe("手数料");
+    expect(translate("ko", "review.fees")).toBe("수수료");
+  });
 });

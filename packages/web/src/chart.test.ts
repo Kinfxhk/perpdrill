@@ -142,6 +142,28 @@ describe("practice candle geometry", () => {
     }
   });
 
+  it("exposes zoomed floorPrice and zoomedSpan so grid ticks stay inside the pane at priceScale: 4", () => {
+    const height = 360;
+    const laid = layoutCandles({
+      candles: [up, down, doji],
+      width: 640,
+      height,
+      padLeft: 12,
+      padRight: 72,
+      pixelRatio: 1,
+      priceScale: 4,
+    });
+    // Raw span is 14 - 7 = 7, midpoint is 10.5; at 4x zoom, zoomedSpan is 7 / 4 = 1.75.
+    expect(laid.zoomedSpan).toBeCloseTo(1.75, 6);
+    expect(laid.floorPrice).toBeCloseTo(10.5 - 1.75 / 2, 6);
+    for (let step = 0; step <= 4; step += 1) {
+      const price = laid.floorPrice + (laid.zoomedSpan * step) / 4;
+      const y = laid.yOf(price);
+      expect(y).toBeGreaterThanOrEqual(0);
+      expect(y).toBeLessThanOrEqual(height);
+    }
+  });
+
   it("keeps far-away drawings out of the price fit and leaves near ones in", () => {
     const candles: Candle[] = [up, down, doji];
     const range = visibleCandleRange(candles, { from: 0, to: 2 });

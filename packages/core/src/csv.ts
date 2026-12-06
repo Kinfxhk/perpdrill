@@ -21,9 +21,15 @@ function parseTime(value: string): number | null {
     return null;
   }
   const epoch = Number(trimmed);
-  if (Number.isFinite(epoch) && trimmed.match(/^\d{10,13}(\.\d+)?$/)) {
-    // 10-digit epochs are seconds.
-    return epoch < 10_000_000_000 ? epoch * 1000 : epoch;
+  if (Number.isFinite(epoch) && trimmed.match(/^\d{10,16}(\.\d+)?$/)) {
+    // 10-digit epochs are seconds; 16-digit epochs are microseconds.
+    if (epoch < 10_000_000_000) {
+      return epoch * 1000;
+    }
+    if (epoch >= 1_000_000_000_000_000) {
+      return epoch / 1000;
+    }
+    return epoch;
   }
   const parsed = Date.parse(trimmed);
   return Number.isFinite(parsed) ? parsed : null;
@@ -48,7 +54,8 @@ function parseVolume(value: string | undefined): number | undefined {
 }
 
 export function parseOhlcCsv(text: string): CsvImportResult {
-  const lines = text.split(/\r?\n/).filter((line) => line.trim() !== "");
+  const clean = text.startsWith("\uFEFF") ? text.slice(1) : text;
+  const lines = clean.split(/\r?\n/).filter((line) => line.trim() !== "");
   if (lines.length === 0) {
     return { ok: false, error: "empty" };
   }
@@ -76,7 +83,10 @@ export function parseOhlcCsv(text: string): CsvImportResult {
     const high = parsePrice(parts[2] ?? "");
     const low = parsePrice(parts[3] ?? "");
     const close = parsePrice(parts[4] ?? "");
-    if (timeMs === null || open === null || high === null || low === null || close === null) {
+    if (timeMs === null) {
+      return { ok: false, error: "times" };
+    }
+    if (open === null || high === null || low === null || close === null) {
       return { ok: false, error: "prices" };
     }
     if (high < Math.max(open, close) || low > Math.min(open, close) || low > high) {

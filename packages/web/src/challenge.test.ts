@@ -116,6 +116,24 @@ describe("daily challenge", () => {
     expect(matchesChallenge(setup, challenge)).toBe(true);
     expect(matchesChallenge({ ...setup, seed: setup.seed + 1 }, challenge)).toBe(false);
     expect(matchesChallenge({ ...setup, dataSource: "imported" }, challenge)).toBe(false);
+    expect(matchesChallenge({ ...setup, stress: true }, challenge)).toBe(false);
+    expect(matchesChallenge({ ...setup, rulesMode: "none" }, challenge)).toBe(false);
+    expect(
+      matchesChallenge({ ...setup, rulesMode: "preset", presetId: "plan-1step-gold" }, challenge),
+    ).toBe(false);
+    expect(matchesChallenge({ ...setup, presetId: "plan-1step-gold" }, challenge)).toBe(false);
+    expect(
+      matchesChallenge({ ...setup, custom: { ...setup.custom, takerBps: 0 } }, challenge),
+    ).toBe(false);
+    expect(
+      matchesChallenge({ ...setup, custom: { ...setup.custom, maxLeverage: 20 } }, challenge),
+    ).toBe(false);
+    expect(
+      matchesChallenge(
+        { ...setup, custom: { ...setup.custom, drawdownMode: "trailing" } },
+        challenge,
+      ),
+    ).toBe(false);
   });
 
   it("keeps the first attempt and counts the streak", () => {

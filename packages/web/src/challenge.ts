@@ -94,6 +94,8 @@ export function challengeSetup(challenge: Challenge, base: SessionSetup): Sessio
   };
 }
 
+const CUSTOM_RULE_KEYS = Object.keys(DEFAULT_CUSTOM_RULES) as (keyof typeof DEFAULT_CUSTOM_RULES)[];
+
 /** True when the desk is still running exactly the frozen round, not a tweak of it. */
 export function matchesChallenge(setup: SessionSetup, challenge: Challenge): boolean {
   return (
@@ -101,7 +103,11 @@ export function matchesChallenge(setup: SessionSetup, challenge: Challenge): boo
     setup.market === challenge.market &&
     setup.timeframeMin === challenge.timeframeMin &&
     setup.bars === challenge.bars &&
-    setup.seed === challenge.seed
+    setup.seed === challenge.seed &&
+    setup.stress === false &&
+    setup.rulesMode === "custom" &&
+    setup.presetId === null &&
+    CUSTOM_RULE_KEYS.every((key) => setup.custom[key] === DEFAULT_CUSTOM_RULES[key])
   );
 }
 
