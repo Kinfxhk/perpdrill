@@ -12,14 +12,16 @@ const shortPortrait = css.slice(css.indexOf("@media (max-width: 899px) and (max-
 const phone = css.slice(css.indexOf("@media (max-width: 899px) {"));
 
 describe("responsive desk layout", () => {
-  it("keeps the desktop two-column grid with the 340px ticket", () => {
+  it("keeps the desktop three-column terminal grid with the 316px ticket", () => {
     expect(css).toMatch(
-      /\.workspace \{[\s\S]*?grid-template-columns:\s*minmax\(0,\s*1fr\)\s*340px;/,
+      /\.workspace \{[\s\S]*?grid-template-columns:\s*44px\s+minmax\(0,\s*1fr\)\s*316px;/,
     );
   });
 
   it("narrows the ticket at the tablet band", () => {
-    expect(tablet).toMatch(/\.workspace \{\s*grid-template-columns:\s*minmax\(0,\s*1fr\)\s*280px;/);
+    expect(tablet).toMatch(
+      /\.workspace \{\s*grid-template-columns:\s*44px\s+minmax\(0,\s*1fr\)\s*280px;/,
+    );
   });
 
   it("locks the desk to the viewport so the chart owns the leftover height", () => {

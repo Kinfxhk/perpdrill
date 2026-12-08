@@ -190,30 +190,72 @@ button {
 }
 
 .stat-value,
-.mono {
+.mono,
+table,
+input[type="number"],
+output,
+.quote-row,
+.pct,
+.lev-presets button {
   font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .workspace {
   flex: 1 1 auto;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 340px;
-  grid-template-rows: minmax(0, 1fr) minmax(0, 112px);
+  grid-template-columns: 44px minmax(0, 1fr) 316px;
+  grid-template-rows: minmax(0, 1fr) minmax(0, clamp(150px, 23dvh, 212px));
   min-height: 0;
 }
 
-.workspace > .chart {
+.chart-rail {
   grid-column: 1;
+  grid-row: 1 / span 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 0;
+  background: var(--bg-header);
+  border-right: 1px solid var(--line);
+}
+
+.rail-btn {
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-dim);
+}
+
+.rail-btn.is-active {
+  color: var(--accent);
+  background: rgb(var(--accent-rgb) / 12%);
+  border-color: rgb(var(--accent-rgb) / 35%);
+}
+
+.rail-btn-bottom {
+  margin-top: auto;
+}
+
+.workspace > .chart {
+  grid-column: 2;
   grid-row: 1;
 }
 
 .workspace > .ticket {
-  grid-column: 2;
+  grid-column: 3;
   grid-row: 1 / span 2;
 }
 
 .desk-bottom {
-  grid-column: 1;
+  grid-column: 2;
   grid-row: 2;
   display: flex;
   flex-direction: column;
@@ -1700,10 +1742,57 @@ button:disabled {
   flex-shrink: 0;
 }
 
-.shell-desk .topnav,
+.shell-desk .terminal-topbar {
+  display: flex;
+  align-items: stretch;
+  min-height: 46px;
+  background: var(--bg-header);
+  border-bottom: 1px solid var(--line);
+}
+
+.shell-desk .topnav {
+  flex: 0 0 auto;
+  padding: 4px 10px;
+  gap: 8px;
+  border-bottom: 0;
+  border-right: 1px solid var(--line);
+}
+
 .shell-desk .market {
-  padding: 6px 12px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 4px 12px;
   gap: 12px;
+  border-bottom: 0;
+}
+
+.shell-desk .market .toolbar-note {
+  display: none;
+}
+
+.shell-desk .stats {
+  flex-wrap: nowrap;
+  gap: 14px;
+  overflow: hidden;
+}
+
+.shell-desk .stat {
+  min-width: 0;
+  gap: 1px;
+}
+
+.shell-desk .stat-label {
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.shell-desk .stat-value {
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.shell-desk .brand h1 {
+  font-size: 15px;
 }
 
 .shell-desk .brand-kicker {
@@ -1717,13 +1806,15 @@ button:disabled {
 .pane-toolbar button,
 .replay button,
 .replay select {
-  padding: 5px 10px;
-  min-height: 32px;
+  padding: 4px 8px;
+  min-height: 28px;
+  font-size: 12px;
+  border-radius: 5px;
 }
 
 .shell-desk .colophon {
   position: relative;
-  padding: 4px 12px;
+  padding: 3px 12px;
   gap: 8px;
   font-size: 11px;
 }
@@ -1769,22 +1860,33 @@ summary:focus-visible {
 .chart-toolbar {
   position: relative;
   flex: none;
-  gap: 8px;
+  gap: 6px;
+  padding: 4px 10px;
+  background: var(--bg-header);
 }
 
 .indicator-settings summary {
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 5px;
   color: var(--text-dim);
 }
 
 .pane-toolbar {
   flex: none;
-  padding: 4px 12px;
+  padding: 3px 10px;
 }
 
 .desk-bottom {
   overflow: hidden;
+  border-top: 1px solid var(--line);
+}
+
+.shell-dock-collapsed .workspace {
+  grid-template-rows: minmax(0, 1fr) 34px;
+}
+
+.shell-dock-collapsed .desk-bottom .table-wrap {
+  display: none;
 }
 
 .shell-review .workspace {
@@ -1793,11 +1895,147 @@ summary:focus-visible {
 
 .tabs {
   flex: none;
-  padding: 4px 12px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 8px;
+  min-height: 34px;
+  background: var(--bg-header);
+  border-bottom: 1px solid var(--line);
 }
 
 .tabs .tab {
-  padding: 5px 10px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.tabs .tab.is-current {
+  color: var(--accent);
+  background: transparent;
+  border-color: transparent;
+  border-bottom-color: var(--accent);
+}
+
+.dock-toggle {
+  margin-left: auto;
+  padding: 3px 8px;
+  min-height: 24px;
+  font-size: 11px;
+  border-radius: 4px;
+}
+
+.table-wrap thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+  background: var(--bg-header);
+}
+
+.desk-bottom th,
+.desk-bottom td {
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+.table-action {
+  padding: 2px 8px;
+  min-height: 24px;
+  font-size: 11px;
+  border-radius: 4px;
+}
+
+/* Pro terminal order ticket refinements */
+.ticket {
+  border-left: 1px solid var(--line);
+}
+
+.ticket-scroll {
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.ticket-scroll > * {
+  flex-shrink: 0;
+}
+
+.ticket-pin {
+  gap: 6px;
+  padding: 8px 12px 12px;
+}
+
+.type-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--bg-inset);
+}
+
+.type-row .chip {
+  border: 0;
+  border-radius: 0;
+  padding: 6px 4px;
+  min-height: 30px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.type-row .chip + .chip {
+  border-left: 1px solid var(--line);
+}
+
+.lev-control {
+  display: grid;
+  gap: 6px;
+}
+
+.lev-presets {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(38px, 1fr));
+  gap: 4px;
+}
+
+.lev-presets .chip {
+  padding: 3px 4px;
+  min-height: 26px;
+  font-size: 11px;
+  border-radius: 4px;
+}
+
+.bracket-preview {
+  display: grid;
+  gap: 2px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg-inset);
+  font-size: 11px;
+}
+
+.bracket-preview:empty {
+  display: none;
+}
+
+.ticket-slippage {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 6px 8px;
+  background: var(--bg-inset);
+}
+
+.ticket-slippage summary {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.ticket-slippage[open] summary {
+  margin-bottom: 8px;
 }
 
 .replay {
@@ -1826,7 +2064,18 @@ summary:focus-visible {
 
 @media (min-width: 900px) and (max-width: 1199px) {
   .workspace {
-    grid-template-columns: minmax(0, 1fr) 280px;
+    grid-template-columns: 44px minmax(0, 1fr) 280px;
+    grid-template-rows: minmax(0, 1fr) minmax(0, 156px);
+  }
+
+  .shell-desk .terminal-topbar {
+    flex-wrap: wrap;
+  }
+
+  .shell-desk .topnav {
+    flex: 1 1 100%;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
   }
 
   .market .toolbar-note,
@@ -1835,7 +2084,7 @@ summary:focus-visible {
   }
 
   .stats {
-    gap: 12px;
+    gap: 10px;
   }
 }
 
@@ -1871,9 +2120,21 @@ summary:focus-visible {
     min-width: 0;
   }
 
+  .shell-desk .terminal-topbar {
+    flex-direction: column;
+    min-height: 0;
+  }
+
   .shell-desk .topnav {
     padding: 4px 8px;
     gap: 8px;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .chart-rail,
+  .dock-toggle {
+    display: none;
   }
 
   .shell-desk .brand,
