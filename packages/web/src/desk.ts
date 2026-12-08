@@ -145,7 +145,7 @@ import {
 
 const SOURCE_URL = "https://github.com/Kinfxhk/perpdrill";
 
-type Tab = "positions" | "history" | "fills" | "rules" | "review";
+type Tab = "positions" | "orders" | "history" | "fills" | "rules" | "review";
 
 /** Bars drawn at once; older bars scroll off the left edge. */
 const CHART_WINDOW = 140;
@@ -230,6 +230,10 @@ type DeskState = {
   donchianVisible: boolean;
   /** Second price pane. Each pane resamples the session bars; it does not invent a finer series. */
   splitChart: boolean;
+  /** Bottom blotter dock is collapsed to its tab bar on desktop. */
+  dockCollapsed: boolean;
+  /** Price lines legend overlay visibility on the primary chart. */
+  legendVisible: boolean;
   /** Phone drawer (order ticket + blotter) is open. */
   drawerOpen: boolean;
   primaryTf: number;
@@ -463,6 +467,8 @@ export function mountDesk(root: HTMLElement): void {
     keltnerVisible: false,
     donchianVisible: false,
     splitChart: false,
+    dockCollapsed: false,
+    legendVisible: true,
     drawerOpen: false,
     primaryTf: opening.timeframeMin,
     secondaryTf: opening.timeframeMin,
@@ -1041,6 +1047,118 @@ export function mountDesk(root: HTMLElement): void {
     ]);
   }
 
+  function svgIcon(paths: readonly string[], size = 16): SVGSVGElement {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("width", String(size));
+    svg.setAttribute("height", String(size));
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "1.6");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    for (const d of paths) {
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      path.setAttribute("d", d);
+      svg.append(path);
+    }
+    return svg;
+  }
+
+  function railButton(
+    label: string,
+    paths: readonly string[],
+    active: boolean,
+    onClick: () => void,
+    extraClass = "",
+  ): HTMLButtonElement {
+    const cls = `rail-btn${active ? " is-active" : ""}${extraClass ? ` ${extraClass}` : ""}`;
+    const btn = el("button", {
+      className: cls,
+      attrs: {
+        type: "button",
+        "aria-label": label,
+        title: label,
+        "aria-pressed": active ? "true" : "false",
+      },
+    });
+    btn.append(svgIcon(paths));
+    btn.addEventListener("click", onClick);
+    return btn;
+  }
+
+  function mountChartRail(series: readonly Bar[]): HTMLElement {
+    const source = practiceSourceMin(series, state.setup.timeframeMin);
+    const indicatorsBtn = railButton(
+      t("rail.indicators"),
+      ["M3 17l5-5 4 4 9-9", "M17 7h4v4"],
+      indicatorsOpen,
+      () => {
+        indicatorsOpen = !indicatorsOpen;
+        render();
+      },
+    );
+    const splitBtn = railButton(
+      t("rail.split"),
+      ["M3 4h18v16H3z", "M3 12h18"],
+      state.splitChart,
+      () => {
+        const enabling = !state.splitChart;
+        state.splitChart = enabling;
+        if (enabling && source !== null) {
+          const primary = timeframeSupported(source, state.primaryTf) ? state.primaryTf : source;
+          const secondary = timeframeSupported(source, state.secondaryTf)
+            ? state.secondaryTf
+            : source;
+          if (secondary === primary) {
+            const next = coarserTimeframe(SYNTHETIC_TIMEFRAMES_MIN, source, primary);
+            if (next !== null) {
+              state.secondaryTf = next;
+            }
+          }
+        }
+        render();
+      },
+    );
+    const legendBtn = railButton(
+      t("rail.legend"),
+      ["M4 7h16", "M4 12h10", "M4 17h14"],
+      state.legendVisible,
+      () => {
+        state.legendVisible = !state.legendVisible;
+        render();
+      },
+    );
+    const fitBtn = railButton(
+      t("rail.fit"),
+      ["M15 3h6v6", "M9 21H3v-6", "M21 3l-7 7", "M3 21l7-7"],
+      false,
+      () => {
+        for (const stage of root.querySelectorAll(".chart-stage")) {
+          stage.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+        }
+      },
+    );
+    const dockBtn = railButton(
+      state.dockCollapsed ? t("dock.expand") : t("dock.collapse"),
+      state.dockCollapsed ? ["M18 15l-6-6-6 6"] : ["M6 9l6 6 6-6"],
+      !state.dockCollapsed,
+      () => {
+        state.dockCollapsed = !state.dockCollapsed;
+        render();
+      },
+      "rail-btn-bottom",
+    );
+    return el("aside", { className: "chart-rail", attrs: { "aria-label": "Chart tools" } }, [
+      indicatorsBtn,
+      splitBtn,
+      legendBtn,
+      fitBtn,
+      dockBtn,
+    ]);
+  }
+
   function build(): HTMLElement {
     if (state.screen === "setup" || state.series.length === 0) {
       return el("div", { className: "shell shell-setup" }, [
@@ -1166,18 +1284,22 @@ export function mountDesk(root: HTMLElement): void {
     const shell = el(
       "div",
       {
-        className: `shell shell-desk${state.drawerOpen ? " drawer-open" : ""}${state.tab === "review" ? " shell-review" : ""}`,
+        className: `shell shell-desk${state.drawerOpen ? " drawer-open" : ""}${state.tab === "review" ? " shell-review" : ""}${state.dockCollapsed && state.tab !== "review" ? " shell-dock-collapsed" : ""}`,
       },
       [
-        mountNav(),
-        mountMarket(frame, change, currentBar?.close ?? frame.mark),
+        el("div", { className: "terminal-topbar" }, [
+          mountNav(),
+          mountMarket(frame, change, currentBar?.close ?? frame.mark, drawdown, money),
+        ]),
         el("div", { className: "workspace" }, [
+          mountChartRail(series),
           mountChartSection(series, frame, money),
           mountTicket({
             frame,
             previewQty,
             previewFee,
             previewValue,
+            openQty: openQuote?.ok ? openQuote.qty : 0,
             liqPrice,
             liqDistance,
             maintenance,
@@ -1202,6 +1324,14 @@ export function mountDesk(root: HTMLElement): void {
     if (state.countdown !== null) {
       for (const child of Array.from(shell.children)) {
         child.setAttribute("inert", "");
+      }
+      const topbar = shell.querySelector(".terminal-topbar");
+      if (topbar instanceof HTMLElement) {
+        topbar.removeAttribute("inert");
+        const market = topbar.querySelector(".market");
+        if (market instanceof HTMLElement) {
+          market.setAttribute("inert", "");
+        }
       }
       const nav = shell.querySelector(".topnav");
       if (nav instanceof HTMLElement) {
@@ -1911,7 +2041,13 @@ export function mountDesk(root: HTMLElement): void {
     ]);
   }
 
-  function mountMarket(frame: Frame, change: number, index: number): HTMLElement {
+  function mountMarket(
+    frame: Frame,
+    change: number,
+    index: number,
+    drawdown: number,
+    money: (value: number) => string,
+  ): HTMLElement {
     const select = el("select", {
       className: "market-select",
       attrs: { "aria-label": t("market.synthetic") },
@@ -1936,6 +2072,7 @@ export function mountDesk(root: HTMLElement): void {
     } else if (active?.costModel === "funding") {
       funding = formatNumber(active.fundingRatePerHour ?? 0, locale(), 4);
     }
+    const realizedPnl = frame.equity - startingBalance() - frame.unrealizedPnl;
 
     return el("section", { className: "market", attrs: { "aria-label": "Market" } }, [
       el("div", { className: "symbol-block" }, [
@@ -1949,12 +2086,14 @@ export function mountDesk(root: HTMLElement): void {
         }),
       ]),
       el("div", { className: "stats" }, [
-        stat(t("market.mid"), formatNumber(frame.mark, locale())),
-        stat(t("market.index"), formatNumber(frame.indexPrice ?? index, locale())),
+        stat(t("market.mid"), money(frame.mark)),
+        stat(t("market.index"), money(frame.indexPrice ?? index)),
         stat(t("market.change"), formatPct(change, locale())),
         stat(t("market.funding"), funding),
-        stat(t("market.oi"), t("liq.none")),
-        stat(t("market.vol"), t("liq.none")),
+        stat(t("health.equity"), money(frame.equity)),
+        stat(t("health.upnl"), signedNumber(frame.unrealizedPnl, locale())),
+        stat(t("kpi.realized"), signedNumber(realizedPnl, locale())),
+        stat(t("replay.drawdown"), formatPct(drawdown, locale())),
       ]),
     ]);
   }
@@ -2282,7 +2421,7 @@ export function mountDesk(root: HTMLElement): void {
           if (view.length === 0) {
             stage.append(el("p", { className: "chart-empty", text: t("chart.tfEmpty") }));
           }
-          if (showLegend) {
+          if (showLegend && state.legendVisible) {
             stage.append(
               el("ul", { className: "legend" }, [
                 el("li", { className: "legend-entry", text: t("legend.entry") }),
@@ -2393,6 +2532,7 @@ export function mountDesk(root: HTMLElement): void {
     previewQty: string;
     previewFee: string;
     previewValue: string;
+    openQty: number;
     liqPrice: number | null;
     liqDistance: number | null;
     maintenance: number | null;
@@ -2403,7 +2543,58 @@ export function mountDesk(root: HTMLElement): void {
   }): HTMLElement {
     const active = preset();
     const levCap = leverageCap(active, state.market);
-    const priceInput = (id: string, label: string, value: string, set: (v: string) => void) => {
+    const bracketPreview = el("div", { className: "bracket-preview" });
+    const updateBracketPreview = (): void => {
+      const refSide = view.frame.position !== null ? view.frame.position.side : state.side;
+      const parsedOrder = parsePrice(state.orderPriceText);
+      const refEntry =
+        view.frame.position !== null
+          ? view.frame.position.entry
+          : state.orderType !== "market" && parsedOrder !== null
+            ? parsedOrder
+            : view.frame.mark;
+      const refQty = view.frame.position !== null ? view.frame.position.qty : view.openQty;
+      const tp = parsePrice(state.takeProfitText);
+      const sl = parsePrice(state.stopLossText);
+      bracketPreview.replaceChildren();
+      if (refQty <= 0 || refEntry <= 0 || (tp === null && sl === null)) {
+        return;
+      }
+      const tpPnl =
+        tp !== null ? (refSide === "long" ? tp - refEntry : refEntry - tp) * refQty : null;
+      const slPnl =
+        sl !== null ? (refSide === "long" ? sl - refEntry : refEntry - sl) * refQty : null;
+      const rr =
+        tpPnl !== null && slPnl !== null && tpPnl > 0 && slPnl < 0 ? Math.abs(tpPnl / slPnl) : null;
+      if (tpPnl !== null) {
+        bracketPreview.append(
+          quoteRow(
+            t("ticket.estTp"),
+            signedNumber(tpPnl, locale()),
+            tpPnl >= 0 ? "mono pnl-up" : "mono pnl-down",
+          ),
+        );
+      }
+      if (slPnl !== null) {
+        bracketPreview.append(
+          quoteRow(
+            t("ticket.estSl"),
+            signedNumber(slPnl, locale()),
+            slPnl >= 0 ? "mono pnl-up" : "mono pnl-down",
+          ),
+        );
+      }
+      if (rr !== null) {
+        bracketPreview.append(quoteRow(t("ticket.rr"), `1 : ${formatNumber(rr, locale(), 2)}`));
+      }
+    };
+    const priceInput = (
+      id: string,
+      label: string,
+      value: string,
+      set: (v: string) => void,
+      onLive?: () => void,
+    ) => {
       const input = el("input", {
         className: "mono",
         attrs: {
@@ -2418,17 +2609,35 @@ export function mountDesk(root: HTMLElement): void {
       });
       // No render here: rebuilding mid-click swallows the submit that follows.
       // State persists and the next render (from the click) shows the value.
+      input.addEventListener("input", () => {
+        set(input.value);
+        onLive?.();
+      });
       input.addEventListener("change", () => {
         set(input.value);
+        onLive?.();
       });
       return el("label", { className: "field" }, [el("span", { text: label }), input]);
     };
-    const slField = priceInput("stop-loss", t("bracket.sl"), state.stopLossText, (v) => {
-      state.stopLossText = v;
-    });
-    const tpField = priceInput("take-profit", t("bracket.tp"), state.takeProfitText, (v) => {
-      state.takeProfitText = v;
-    });
+    const slField = priceInput(
+      "stop-loss",
+      t("bracket.sl"),
+      state.stopLossText,
+      (v) => {
+        state.stopLossText = v;
+      },
+      updateBracketPreview,
+    );
+    const tpField = priceInput(
+      "take-profit",
+      t("bracket.tp"),
+      state.takeProfitText,
+      (v) => {
+        state.takeProfitText = v;
+      },
+      updateBracketPreview,
+    );
+    updateBracketPreview();
     const bracketRow = el("div", { className: "bracket-row" }, [slField, tpField]);
     const updateBracket =
       view.frame.position === null
@@ -2558,10 +2767,32 @@ export function mountDesk(root: HTMLElement): void {
 
     const submit = submitControl(view.frame);
 
+    const levPresets = [1, 5, 10, 25, 50].filter((v) => v <= levCap);
+    const levPresetRow = el(
+      "div",
+      { className: "lev-presets", attrs: { role: "group", "aria-label": t("field.leverage") } },
+      levPresets.map((lev) =>
+        actionButton(`${lev}×`, lev === state.leverage ? "chip is-current" : "chip", () => {
+          state.leverage = lev;
+          render();
+        }),
+      ),
+    );
+
+    const slippageDetails = el("details", { className: "ticket-slippage" }, [
+      el("summary", {
+        text: `${t("ticket.slippage")} (${state.realizedImpactBps}/${state.slipToleranceBps} ${t("slip.bps")})`,
+      }),
+      el("div", { className: "bracket-row" }, [
+        el("label", { className: "field" }, [el("span", { text: t("field.maxSlip") }), maxSlip]),
+        el("label", { className: "field" }, [el("span", { text: t("field.estSlip") }), estSlip]),
+      ]),
+      quoteRow(t("cost.model"), t(costKey(active?.costModel ?? "off"))),
+      el("p", { className: "hint", text: costHint(active) }),
+    ]);
+
     return el("aside", { className: "ticket", attrs: { "aria-label": "Order ticket" } }, [
       el("div", { className: "ticket-scroll" }, [
-        el("p", { className: "ticket-note", text: t("ticket.note") }),
-        el("div", { className: "side-row" }, [pressSide("long"), pressSide("short")]),
         ...(view.frame.position === null
           ? [
               el(
@@ -2581,13 +2812,20 @@ export function mountDesk(root: HTMLElement): void {
                   ),
                 ),
               ),
-              ...(state.orderType === "market"
-                ? []
-                : [
-                    priceInput("order-price", t("field.price"), state.orderPriceText, (value) => {
-                      state.orderPriceText = value;
-                    }),
-                  ]),
+            ]
+          : []),
+        el("div", { className: "side-row" }, [pressSide("long"), pressSide("short")]),
+        ...(view.frame.position === null && state.orderType !== "market"
+          ? [
+              priceInput(
+                "order-price",
+                t("field.price"),
+                state.orderPriceText,
+                (value) => {
+                  state.orderPriceText = value;
+                },
+                updateBracketPreview,
+              ),
             ]
           : []),
         el(
@@ -2604,6 +2842,24 @@ export function mountDesk(root: HTMLElement): void {
             ),
           ),
         ),
+        el("div", { className: "lev-control" }, [
+          el("label", { className: "field lev-field" }, [
+            el("span", {
+              text: `${t("field.leverage")} (${t("setup.maxLev")}: ${levCap}×)`,
+            }),
+            leverage,
+          ]),
+          levPresetRow,
+        ]),
+        el("label", { className: "field" }, [
+          el("span", { text: t("field.amount") }),
+          el("output", { className: "mono", text: view.previewQty, attrs: { for: "leverage" } }),
+        ]),
+        slider,
+        percents,
+        bracketRow,
+        bracketPreview,
+        ...(updateBracket === null ? [] : [updateBracket]),
         ...(view.frame.position === null
           ? []
           : [
@@ -2629,32 +2885,16 @@ export function mountDesk(root: HTMLElement): void {
                     return chip;
                   }),
                   actionButton(t("submit.close"), "ghost", commitClose),
+                  actionButton(t("submit.reverse"), "ghost", () => {
+                    const pos = view.frame.position;
+                    if (pos === null) return;
+                    state.side = pos.side === "long" ? "short" : "long";
+                    commitOpenOrClose();
+                  }),
                 ],
               ),
             ]),
-        el("label", { className: "field" }, [el("span", { text: t("field.leverage") }), leverage]),
-        el("p", {
-          className: "hint",
-          text: active?.maxLeverage ? `${t("setup.maxLev")}: ${levCap}×` : t("field.leverageHint"),
-        }),
-        el("label", { className: "field" }, [
-          el("span", { text: t("field.maxSlip") }),
-          maxSlip,
-          el("span", { className: "hint", text: t("slip.bps") }),
-        ]),
-        el("label", { className: "field" }, [
-          el("span", { text: t("field.estSlip") }),
-          estSlip,
-          el("span", { className: "hint", text: t("slip.bps") }),
-        ]),
-        el("label", { className: "field" }, [
-          el("span", { text: t("field.amount") }),
-          el("output", { className: "mono", text: view.previewQty, attrs: { for: "leverage" } }),
-        ]),
-        slider,
-        percents,
-        bracketRow,
-        ...(updateBracket === null ? [] : [updateBracket]),
+        slippageDetails,
         ...(view.frame.pendingOrders.length === 0
           ? []
           : [
@@ -2678,13 +2918,11 @@ export function mountDesk(root: HTMLElement): void {
               ]),
             ]),
         quoteRow(t("power.label"), view.money(view.tradingPower)),
-        quoteRow(t("est.fee"), view.previewFee),
         quoteRow(
           view.frame.position === null ? t("orderValue") : t("col.value"),
           view.previewValue,
         ),
-        quoteRow(t("cost.model"), t(costKey(active?.costModel ?? "off"))),
-        el("p", { className: "hint", text: costHint(active) }),
+        quoteRow(t("est.fee"), view.previewFee),
         el("section", { className: "health", attrs: { "aria-label": t("health.title") } }, [
           el("h2", { text: t("health.title") }),
           quoteRow(t("health.equity"), view.money(view.frame.equity)),
@@ -2831,23 +3069,40 @@ export function mountDesk(root: HTMLElement): void {
   }
 
   function mountBlotter(frame: Frame, money: (value: number) => string, dash: string): HTMLElement {
-    const tabs: readonly { id: Tab; key: MessageKey }[] = [
-      { id: "positions", key: "blotter.positions" },
-      { id: "history", key: "blotter.history" },
-      { id: "fills", key: "blotter.fills" },
-      { id: "rules", key: "blotter.rules" },
-      { id: "review", key: "blotter.review" },
+    const orderCount = frame.pendingOrders.length;
+    const tabs: readonly { id: Tab; label: string }[] = [
+      { id: "positions", label: t("blotter.positions") },
+      {
+        id: "orders",
+        label: orderCount > 0 ? `${t("blotter.orders")} (${orderCount})` : t("blotter.orders"),
+      },
+      { id: "history", label: t("blotter.history") },
+      { id: "fills", label: t("blotter.fills") },
+      { id: "rules", label: t("blotter.rules") },
+      { id: "review", label: t("blotter.review") },
     ];
+    const dockToggle = actionButton(
+      state.dockCollapsed ? t("dock.expand") : t("dock.collapse"),
+      "ghost dock-toggle",
+      () => {
+        state.dockCollapsed = !state.dockCollapsed;
+        render();
+      },
+    );
+    dockToggle.setAttribute("aria-expanded", String(!state.dockCollapsed));
     const tabRow = el(
       "div",
       { className: "tabs", attrs: { role: "tablist", "aria-label": "Blotter" } },
       [
         ...tabs.map((tab) => {
           const node = actionButton(
-            t(tab.key),
+            tab.label,
             tab.id === state.tab ? "tab is-current" : "tab",
             () => {
               state.tab = tab.id;
+              if (state.dockCollapsed) {
+                state.dockCollapsed = false;
+              }
               render();
             },
           );
@@ -2856,11 +3111,19 @@ export function mountDesk(root: HTMLElement): void {
           }
           return node;
         }),
+        dockToggle,
       ],
     );
     return el("section", { className: "blotter", attrs: { "aria-label": "Positions" } }, [
       tabRow,
-      el("div", { className: "table-wrap" }, [blotterBody(frame, money, dash)]),
+      el(
+        "div",
+        {
+          className: "table-wrap",
+          attrs: { tabindex: "0", role: "region", "aria-label": "Blotter table" },
+        },
+        [blotterBody(frame, money, dash)],
+      ),
     ]);
   }
 
@@ -2868,6 +3131,8 @@ export function mountDesk(root: HTMLElement): void {
     switch (state.tab) {
       case "positions":
         return positionTable(frame, money, dash);
+      case "orders":
+        return openOrdersTable(frame, money);
       case "history":
         return fillTable(
           frame.fills.filter((fill) => fill.kind !== "open"),
@@ -2885,6 +3150,56 @@ export function mountDesk(root: HTMLElement): void {
         throw new Error(`unexpected tab ${String(unexpected)}`);
       }
     }
+  }
+
+  function openOrdersTable(frame: Frame, money: (value: number) => string): HTMLTableElement {
+    const headers = [
+      t("col.side"),
+      t("col.kind"),
+      t("col.price"),
+      t("replay.bar"),
+      t("orders.cancel"),
+    ];
+    const rows =
+      frame.pendingOrders.length === 0
+        ? [
+            el("tr", {}, [
+              el("td", {
+                className: "empty",
+                attrs: { colspan: String(headers.length) },
+                text: t("empty.fills"),
+              }),
+            ]),
+          ]
+        : frame.pendingOrders.map((order) =>
+            el("tr", {}, [
+              el("td", {
+                className: order.side === "long" ? "pnl-up" : "pnl-down",
+                text: order.side === "long" ? t("side.long") : t("side.short"),
+              }),
+              el("td", { text: t(`type.${order.kind}`) }),
+              el("td", { className: "mono", text: money(order.price) }),
+              el("td", { className: "mono", text: String(order.placedAtBar + 1) }),
+              el("td", {}, [
+                actionButton(t("orders.cancel"), "ghost table-action", () => {
+                  state.actions = state.actions.filter(
+                    (item) => !(item.kind === order.kind && item.barIndex === order.placedAtBar),
+                  );
+                  render();
+                }),
+              ]),
+            ]),
+          );
+    return el("table", {}, [
+      el("thead", {}, [
+        el(
+          "tr",
+          {},
+          headers.map((header) => el("th", { attrs: { scope: "col" }, text: header })),
+        ),
+      ]),
+      el("tbody", {}, rows),
+    ]);
   }
 
   function positionTable(
