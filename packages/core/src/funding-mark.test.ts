@@ -181,3 +181,206 @@ describe("mark price in the engine", () => {
     );
   });
 });
+
+const flat = (index: number, price = 100) => ({
+  timeMs: index * 3_600_000,
+  open: price,
+  high: price,
+  low: price,
+  close: price,
+});
+const entry = {
+  kind: "open",
+  barIndex: 0,
+  side: "long",
+  leverage: 10,
+  powerPct: 25,
+  slipToleranceBps: 75,
+  realizedImpactBps: 0,
+} as const;
+const session = {
+  market: "SYNTH-IDX1",
+  series: [flat(0), flat(1), flat(2), flat(3)],
+  preset: preset({ fundingIntervalHours: 4, maxDrawdownPct: 90, maxDrawdownUsd: 9000 }),
+  actions: [entry],
+  cursor: 1,
+} as const;
+
+function checked(input: Parameters<typeof replaySession>[0]) {
+  const frame = replaySession(input);
+  expect(frame.equity).toBeCloseTo(
+    frame.cash + (frame.position?.isolatedMargin ?? 0) + frame.unrealizedPnl,
+    8,
+  );
+  expect(frame.equityCurve.at(-1)).toBe(frame.equity);
+  const netFills = frame.fills.reduce((sum, fill) => sum + fill.pricePnl - fill.fee, 0);
+  expect(frame.equity).toBeCloseTo(
+    (input.preset?.startingBalanceUsd ?? 2500) + netFills - frame.carryPaid + frame.unrealizedPnl,
+    8,
+  );
+  return frame;
+}
+
+describe("hourly versus scheduled funding", () => {
+  it.each(["long", "short"] as const)("settles a four-hour window once for a %s", (side) => {
+    const actions = [{ ...entry, side }];
+    const sign = side === "long" ? 1 : -1;
+    for (const cursor of [0, 1, 2, 3]) {
+      const input = { ...session, actions, cursor };
+      const scheduled = checked({ ...input, funding: [null, null, null, 0.04] });
+      expect(scheduled.fundingPaid).toBe(cursor === 3 ? sign * 1000 : 0);
+      expect(scheduled.carryPaid).toBe(scheduled.fundingPaid);
+      expect(scheduled.fundingSettlement).toBe(cursor === 3 ? 0.04 : null);
+      const hourly = checked(input);
+      expect(hourly.fundingPaid).toBeCloseTo(sign * cursor * 250);
+      expect(hourly.carryPaid).toBe(hourly.fundingPaid);
+    }
+  });
+
+  it("uses hourly funding for an empty schedule but treats a missing slot or zero as no charge", () => {
+    expect(checked({ ...session, funding: [] }).fundingPaid).toBe(250);
+    const zero = checked({ ...session, funding: [null, 0] });
+    expect(zero.fundingSettlement).toBe(0);
+    expect(zero.fundingPaid).toBe(0);
+    const truncated = checked({ ...session, funding: [null, 0.04], cursor: 3 });
+    expect(truncated.fundingSettlement).toBeNull();
+    expect(truncated.fundingPaid).toBe(1000);
+  });
+
+  it("accrues swap independently of a funding schedule", () => {
+    const frame = checked({
+      ...session,
+      preset: preset({ costModel: "swap", swapDailyRatePct: 2.4 }),
+      funding: [null, null, null, 0.04],
+      cursor: 3,
+    });
+    expect(frame.fundingPaid).toBe(0);
+    expect(frame.carryPaid).toBeCloseTo(75);
+  });
+});
+
+describe("maintenance at the known closing mark", () => {
+  it("liquidates a stop-entry at the close and freezes same-bar and later orders", () => {
+    const input = {
+      ...session,
+      preset: null,
+      series: [flat(0), { ...flat(1), high: 102, low: 90, close: 90 }, flat(2)],
+      actions: [
+        { ...entry, kind: "stop", price: 101 },
+        { ...entry, barIndex: 1 },
+        { ...entry, barIndex: 2 },
+      ],
+    } as const;
+    for (const cursor of [1, 2]) {
+      const frame = checked({ ...input, cursor });
+      expect(frame.liquidated).toBe(true);
+      expect(frame.position).toBeNull();
+      expect(frame.fills.map((f) => [f.kind, f.price])).toEqual([
+        ["stop-entry", 101],
+        ["liquidation", 90],
+      ]);
+      expect(frame.cash).toBe(1875);
+      expect(frame.rejects.map((r) => r.reason)).toEqual(Array(cursor).fill("account-frozen"));
+    }
+  });
+
+  it.each([
+    ["long", 94, 8500],
+    ["long", 95, 8750],
+    ["short", 106, 8500],
+    ["short", 105, 8750],
+  ] as const)("checks %s at mark %i before a same-close add or flip", (side, mark, cash) => {
+    const input = {
+      ...session,
+      funding: [0, 0, 0, 0],
+      marks: [100, mark, 100, 100],
+      actions: [{ ...entry, side }],
+    };
+    const cross = checked({ ...input, marginMode: "cross" });
+    expect(cross.liquidated).toBe(false);
+    expect(cross.equity).toBe(cash);
+    expect(cross.positionEquity).toBeLessThanOrEqual(cross.maintenance);
+    const frame = checked({
+      ...input,
+      actions: [
+        ...input.actions,
+        { ...entry, barIndex: 1 },
+        { ...entry, barIndex: 1, side: "short" },
+      ],
+    });
+    expect(frame.liquidated).toBe(true);
+    expect(frame.position).toBeNull();
+    expect(frame.cash).toBe(cash);
+    expect(frame.fills.map((f) => f.kind)).toEqual(["open", "liquidation"]);
+    expect(frame.fills.at(-1)?.price).toBe(mark);
+    expect(frame.rejects.map((r) => r.reason)).toEqual(["account-frozen", "account-frozen"]);
+  });
+
+  it("keeps an intrabar gap liquidation final even with a worse mark and a settlement", () => {
+    const frame = checked({
+      ...session,
+      series: [flat(0), flat(1, 94)],
+      marks: [100, 90],
+      funding: [null, 0.04],
+    });
+    expect(frame.fills.map((f) => f.price)).toEqual([100, 94]);
+    expect(frame.fundingPaid).toBe(1000);
+    expect(frame.carryPaid).toBe(1000);
+    expect(frame.cash).toBe(7500);
+  });
+
+  it("checks only the remaining quantity after a partial close", () => {
+    const frame = checked({
+      ...session,
+      funding: [0],
+      cursor: 2,
+      marks: [100, 100, 95],
+      actions: [entry, { ...entry, kind: "close", barIndex: 1, powerPct: 50 }],
+    });
+    expect(frame.fills.map((f) => [f.kind, f.qty])).toEqual([
+      ["open", 250],
+      ["close", 125],
+      ["liquidation", 125],
+    ]);
+    expect(frame.cash).toBe(9375);
+  });
+
+  it("checks the new side after a flip before accepting another order", () => {
+    const frame = checked({
+      ...session,
+      preset: null,
+      actions: [
+        entry,
+        {
+          ...entry,
+          side: "short",
+          barIndex: 1,
+          leverage: 50,
+          slipToleranceBps: 100,
+          realizedImpactBps: 100,
+        },
+        { ...entry, barIndex: 1 },
+      ],
+    });
+    expect(frame.fills.map((f) => f.kind)).toEqual(["open", "close", "open", "liquidation"]);
+    expect(frame.rejects).toEqual([{ barIndex: 1, reason: "account-frozen" }]);
+    expect(frame.position).toBeNull();
+  });
+
+  it("rechecks cross maintenance after an add consumes the free cash cushion", () => {
+    const frame = checked({
+      ...session,
+      marginMode: "cross",
+      marks: [100, 70],
+      funding: [0],
+      actions: [
+        entry,
+        { ...entry, barIndex: 1, powerPct: 100 },
+        { ...entry, barIndex: 1, kind: "limit", price: 65 },
+      ],
+    });
+    expect(frame.fills.map((f) => f.kind)).toEqual(["open", "open", "liquidation"]);
+    expect(frame.cash).toBeCloseTo(2500);
+    expect(frame.rejects).toEqual([{ barIndex: 1, reason: "account-frozen" }]);
+  });
+});

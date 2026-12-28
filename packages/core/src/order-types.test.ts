@@ -198,25 +198,19 @@ describe("limit and stop orders", () => {
   });
 
   it("removes a triggered pending order and records a reject when quoting fails", () => {
-    // Bar 1 closes at mark 90 (while low stays above liq 95) so closing consumes the full margin,
-    // leaving cash at 0 without freezing the account. Bar 2 triggers the pending limit and fails.
-    const customSeries: readonly Bar[] = [
-      bar(0, 100, 100, 100, 100),
-      bar(1, 100, 100, 96, 100),
-      bar(2, 100, 100, 90, 95),
-    ];
-    const marks = [100, 90, 95];
+    // At 50x the short survives a mark just below 101. The 1% buyback
+    // impact then consumes its remaining margin, leaving no cash for the limit.
     const frame = replaySession({
       market: "SYNTH-IDX1",
-      series: customSeries,
-      marks,
+      series: [bar(0, 100, 100, 100, 100), bar(1, 100, 100, 100, 100), bar(2, 100, 100, 90, 95)],
+      marks: [100, 100.995, 95],
       preset: null,
       actions: [
         {
           kind: "open",
           barIndex: 0,
-          side: "long",
-          leverage: 10,
+          side: "short",
+          leverage: 50,
           powerPct: 100,
           slipToleranceBps: 75,
           realizedImpactBps: 0,
@@ -224,8 +218,8 @@ describe("limit and stop orders", () => {
         {
           kind: "close",
           barIndex: 1,
-          slipToleranceBps: 75,
-          realizedImpactBps: 0,
+          slipToleranceBps: 100,
+          realizedImpactBps: 100,
         },
         limit(1, 95),
       ],
@@ -250,12 +244,13 @@ describe("limit and stop orders", () => {
     expect(limitWithStop.fills[1]?.price).toBe(99);
     expect(limitWithStop.position).toBeNull();
 
-    // Stop-entry at 108 on bar 1 (open 105, high 110, low 90) with stopLoss 99 must NOT stop out on bar 1.
+    // At 3x the low touches liquidation (90) and crosses SL (99), but could
+    // precede the trigger at 108. Only the known close (95) tests maintenance.
     const stopWithStop = replaySession({
       market: "SYNTH-IDX1",
       series: sameBarSeries,
       preset: null,
-      actions: [{ ...stop(0, 108), stopLoss: 99, realizedImpactBps: 0 }],
+      actions: [{ ...stop(0, 108), leverage: 3, stopLoss: 99, realizedImpactBps: 0 }],
       cursor: 1,
     });
     expect(stopWithStop.fills.map((f) => f.kind)).toEqual(["stop-entry"]);
