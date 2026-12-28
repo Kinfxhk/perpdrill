@@ -2207,7 +2207,12 @@ summary:focus-visible {
     gap: 4px;
   }
 
-  .chart-toolbar > .chip {
+  /* Wrap the sample and seed inside the space left by the controls. */
+  .chart-toolbar > .chip.is-current {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    text-wrap: balance;
     font-size: 12px;
   }
 
@@ -2452,16 +2457,6 @@ summary:focus-visible {
 
   .replay {
     padding: 4px 8px calc(4px + env(safe-area-inset-bottom, 0px));
-  }
-}
-
-/* The seed chip is long: keep the toolbar on one row instead of wrapping. */
-@media (max-width: 899px) {
-  .chart-toolbar > .chip {
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    max-width: 44vw;
   }
 }
 
