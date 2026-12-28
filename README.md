@@ -4,7 +4,7 @@
 
 本機優先的教育用模擬／回放練習台骨架，用來對照加密永續合約、類 prop 規則做練習。這不是交易所客戶端，也不會下真單。
 
-**狀態：1.3.14 練習台。** 生成合成數據或載入真實行情（CSV／Binance 公開資料），設定規則（自訂／社群預設／無），逐根播放、下市價／限價／觸價單、加減倉、資金費結算、mark price 強平，圖表有十字游標、O/H/L/C 讀數與可拖拉縮放的價格軸，檢討有完整指標與蒙特卡羅穩健性參考。強平仍是隔離教學近似，不是交易所公式，也不是官方評測結果。
+**狀態：1.3.14 練習台。** 生成合成數據或載入真實行情（CSV／Binance 公開資料），設定規則（自訂／社群預設／無），逐根播放、下市價／限價／觸價單、加減倉、資金費結算、按收市標記價檢查強平，圖表有十字游標、O/H/L/C 讀數與可拖拉縮放的價格軸，檢討有完整指標與蒙特卡羅穩健性參考。強平採用教學模型，結果只供練習參考。
 
 儲存庫：<https://github.com/Kinfxhk/perpdrill>
 
@@ -92,7 +92,9 @@ npm start
 - 教育與練習工具，不是投資建議。
 - 不是指數授權產品。樣本序列只供合成練習，不是交易所、CME 或 Nasdaq 行情，perpdrill 與這些場所或指數機構沒有附屬、背書或授權關係。
 - 模擬成績不等於真實成交，也不等於任何 prop 評測的官方結果。
-- 成交是教學近似。OHLC／標記模型有先天限制。
+- 練習台以**每根 K 線的收市價作標記價**，即使載入 CSV 或 Binance K 線也一樣。練習台用 OHLC 近似即市觸價次序，沒有獨立的交易所標記價數據。收市時及成交後，逐倉以持倉保證金加浮動損益計算權益，全倉另計可用現金。權益等於或低於維持保證金時會強平。
+- 內置方案的**資金費率預設為零**。自訂非零費率後，練習台會生成合成結算表，每個窗口只在結算時入帳一次。檢討頁的持倉成本（Carry）已包含資金費（Funding），採用 swap 模式時則只計 swap。正數代表付出，負數代表收取。
+- 模型假設**限價單**成交時價格衝擊為零，手續費仍按 taker 費率計算。即使設定了 maker 費率，也不模擬掛單排隊或 maker 回贈。
 - 不保證任何人通過任何評測。
 - 永續與槓桿可以虧光保證金。介面上的強平價是估計，不是交易所的封閉公式。
 - perpdrill 與任何交易場所、prop 廠商沒有附屬、背書或客戶關係。請勿把本專案當成他們的官方軟體。
@@ -129,7 +131,7 @@ npm start
 
 Local-first educational simulator and replay desk for crypto perpetuals and prop-style rules. It is not an exchange client and it does not send live orders.
 
-**Status: 1.3.14 practice desk.** Generate synthetic data or load real quotes (CSV / Binance public data), set rules (custom, community preset, or none), then play bar by bar with market, limit and stop orders, stack and reduce positions, settle funding, liquidate on mark price, read the chart with a crosshair, an O/H/L/C readout, and a draggable price axis, and read the review with full metrics and a Monte Carlo stability gauge. Liquidation is an isolated teaching approximation, not an exchange formula and not an official evaluation result.
+**Status: 1.3.14 practice desk.** Generate synthetic data or load real quotes (CSV / Binance public data), set rules (custom, community preset, or none), then play bar by bar with market, limit and stop orders, stack and reduce positions, settle funding, check maintenance at the closing mark, read the chart with a crosshair, an O/H/L/C readout, and a draggable price axis, and read the review with full metrics and a Monte Carlo stability gauge. The teaching model estimates liquidation for practice only.
 
 Repository: <https://github.com/Kinfxhk/perpdrill>
 
@@ -209,7 +211,9 @@ npm start
 - Educational practice tool. Not investment advice.
 - Not an index-licensed product. The sample series are synthetic practice data only. They are not exchange, CME, or Nasdaq market data, and perpdrill is not affiliated with, endorsed by, or licensed by those venues or index providers.
 - A simulated result is not a live fill and not an official prop-firm result.
-- Fills are a teaching approximation. An OHLC / mark model is still an approximation.
+- The desk uses **each bar’s close as its mark** and OHLC prices to approximate intrabar triggers, including for imported CSV and Binance bars. It has no independent exchange mark feed. At the closing mark and after fills, isolated equity includes posted margin and unrealized PnL. Cross margin also counts available cash. Equity at or below maintenance triggers liquidation.
+- The bundled plans default to **zero funding**. With a custom nonzero rate the desk generates synthetic rates and settles each window once. In the core API, an omitted or empty schedule uses hourly funding. In a nonempty schedule, missing, null and zero entries charge nothing. The Carry total in Review already includes Funding, with positive amounts paid and negative amounts received. Swap mode accrues swap alone.
+- **Limit fills** use zero simulated price impact and the simplified taker fee, even when the preset specifies a maker rate. The desk does not simulate queue priority or maker rebates.
 - Nothing here promises a passing evaluation.
 - Perps and leverage can consume the whole margin balance. The liquidation price on screen is an estimate, not an exchange's closed form.
 - perpdrill is not affiliated with, endorsed by, or a client of any trading venue or prop firm. Do not treat it as their software.
