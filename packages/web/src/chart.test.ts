@@ -17,6 +17,7 @@ import {
   candleDirection,
   candleWickDeviceWidth,
   layoutCandles,
+  layoutPriceLabels,
   priceZoomAfterDrag,
   priceZoomAfterWheel,
   visibleCandleRange,
@@ -287,5 +288,40 @@ describe("practice time scale", () => {
         devicePixelRatio: 1,
       }).deltaY,
     ).toBeCloseTo(-32, 5);
+  });
+});
+
+describe("price axis labels", () => {
+  it("preserves distinct anchors and the order of coincident levels", () => {
+    const anchors = [90, 30, 30, 32, 150, 30].map((y, id) => ({ y, id }));
+    const rows = layoutPriceLabels(anchors, 180);
+    expect(rows.map((row) => row.id)).toEqual([1, 2, 5, 3, 0, 4]);
+    expect(rows.map((row) => row.y)).toEqual([30, 30, 30, 32, 90, 150]);
+    expect(rows.at(-1)?.labelY).toBe(150);
+    expect(anchors.map((a) => a.y)).toEqual([90, 30, 30, 32, 150, 30]);
+  });
+
+  it.each([0, 80, 160])("separates all six levels and the live tag at y=%i", (y) => {
+    const rows = layoutPriceLabels(
+      Array.from({ length: 7 }, () => ({ y })),
+      160,
+    );
+    expect(rows).toHaveLength(7);
+    let previous = -8;
+    for (const row of rows) {
+      expect(row.y).toBe(y);
+      expect(row.labelY - previous).toBeGreaterThanOrEqual(16);
+      expect(row.labelY).toBeLessThanOrEqual(152);
+      previous = row.labelY;
+    }
+  });
+
+  it("ignores zoomed-out-of-view anchors and reserves only whole rows in a tiny pane", () => {
+    const anchors = [-1, NaN, 40, 25, 26, 27].map((y) => ({ y }));
+    expect(layoutPriceLabels(anchors, 33)).toEqual([
+      { y: 25, labelY: 9 },
+      { y: 26, labelY: 25 },
+    ]);
+    expect(layoutPriceLabels(anchors, 0)).toEqual([]);
   });
 });

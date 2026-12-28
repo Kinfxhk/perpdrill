@@ -28,6 +28,28 @@ export type ChartLine = {
   readonly kind: ChartLineKind;
 };
 
+const LABEL_HEIGHT = 16;
+
+/** Reserve whole rows in input priority order, then keep leaders in price order.
+    Off-screen lines stay clipped even if their labels could fit on the axis. */
+export function layoutPriceLabels<T extends { readonly y: number }>(
+  anchors: readonly T[],
+  height: number,
+): (T & { labelY: number })[] {
+  const visible = anchors
+    .filter(({ y }) => y >= 0 && y <= height)
+    .slice(0, Math.floor(height / LABEL_HEIGHT))
+    .sort((a, b) => a.y - b.y);
+  let next = LABEL_HEIGHT / 2;
+  return visible.map((anchor, index) => {
+    // Reserve space below for the remaining labels, including at the bottom edge.
+    const last = height - (visible.length - index - 0.5) * LABEL_HEIGHT;
+    const labelY = Math.min(last, Math.max(next, anchor.y));
+    next = labelY + LABEL_HEIGHT;
+    return { ...anchor, labelY };
+  });
+}
+
 /** Stroke token. Colors live in the desk stylesheet, not in this module. */
 export const INDICATOR_STROKES = [
   "text-dim",
@@ -1407,6 +1429,19 @@ export function mountChart(
     }
     root.append(indicators);
 
+    const lastBar = input.candles[input.candles.length - 1];
+    const levels: { price: number; y: number; kind: ChartLineKind | "last" }[] = [];
+    if (lastBar !== undefined && finitePrice(lastBar.close)) {
+      levels.push({ kind: "last", price: lastBar.close, y: laid.yOf(lastBar.close) });
+    }
+    for (const line of input.lines) {
+      if (finitePrice(line.price)) {
+        levels.push({ ...line, y: laid.yOf(line.price) });
+      }
+    }
+    const labels = layoutPriceLabels(levels, height);
+    const occupied = labels.map(({ labelY }) => labelY);
+
     // Price scale: five evenly spaced labels on the right edge, across the zoomed pane span.
     if (
       input.candles.length > 0 &&
@@ -1429,43 +1464,15 @@ export function mountChart(
             y2: px(y),
           }),
         );
+        // Grid lines stay at the scale price. Omit ticks covered by a price tag.
+        if (y < 8 || y > height - 8 || occupied.some((row) => Math.abs(row - y) < LABEL_HEIGHT)) {
+          continue;
+        }
+        occupied.push(y);
         const tick = svg("text", { class: "price-tick", x: px(laid.plotRight + 6), y: px(y + 4) });
         tick.textContent = input.formatPrice(price);
         root.append(tick);
       }
-    }
-
-    const lastBar = input.candles[input.candles.length - 1];
-    if (lastBar !== undefined && finitePrice(lastBar.close)) {
-      // Live price line: it moves as the forming candle prints, the way a desk shows it.
-      const y = laid.yOf(lastBar.close);
-      const up = lastBar.close >= lastBar.open;
-      root.append(
-        svg("line", {
-          class: up ? "last-price is-up" : "last-price is-down",
-          x1: String(laid.plotLeft),
-          x2: String(laid.plotRight),
-          y1: px(y),
-          y2: px(y),
-        }),
-      );
-      root.append(
-        svg("rect", {
-          class: up ? "last-price-tag is-up" : "last-price-tag is-down",
-          x: px(laid.plotRight + 1),
-          y: px(y - 8),
-          width: String(PAD_RIGHT - 1),
-          height: "16",
-          rx: "3",
-        }),
-      );
-      const tag = svg("text", {
-        class: "last-price-text",
-        x: px(laid.plotRight + 6),
-        y: px(y + 4),
-      });
-      tag.textContent = input.formatPrice(lastBar.close);
-      root.append(tag);
     }
 
     if (input.times !== undefined && input.formatTime !== undefined) {
@@ -1492,26 +1499,49 @@ export function mountChart(
       }
     }
 
-    for (const line of input.lines) {
-      if (!finitePrice(line.price)) {
-        continue;
-      }
-      const y = laid.yOf(line.price);
+    const direction = lastBar !== undefined && lastBar.close >= lastBar.open ? "is-up" : "is-down";
+    for (const { kind, y } of levels) {
       root.append(
         svg("line", {
-          class: lineClass(line.kind),
+          class: kind === "last" ? `last-price ${direction}` : lineClass(kind),
           x1: String(laid.plotLeft),
           x2: String(laid.plotRight),
           y1: px(y),
           y2: px(y),
         }),
       );
+    }
+    for (const { kind, price, y, labelY } of labels) {
+      if (labelY !== y) {
+        root.append(
+          svg("line", {
+            class: "chart-label-leader",
+            stroke: "var(--text-dim)",
+            x1: px(laid.plotRight),
+            x2: px(laid.plotRight + 5),
+            y1: px(y),
+            y2: px(labelY),
+          }),
+        );
+      }
+      if (kind === "last") {
+        root.append(
+          svg("rect", {
+            class: `last-price-tag ${direction}`,
+            x: px(laid.plotRight + 5),
+            y: px(labelY - LABEL_HEIGHT / 2),
+            width: String(PAD_RIGHT - 5),
+            height: String(LABEL_HEIGHT),
+            rx: "3",
+          }),
+        );
+      }
       const label = svg("text", {
-        class: "chart-label",
-        x: px(laid.plotRight + 6),
-        y: px(y + 4),
+        class: kind === "last" ? "last-price-text" : "chart-label",
+        x: px(laid.plotRight + 7),
+        y: px(labelY + 4),
       });
-      label.textContent = input.formatPrice(line.price);
+      label.textContent = input.formatPrice(price);
       root.append(label);
     }
 
