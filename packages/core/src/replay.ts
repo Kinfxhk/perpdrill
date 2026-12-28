@@ -162,7 +162,7 @@ export type SessionInput = {
   /** Cross margin counts the free cash toward the liquidation cushion. */
   readonly marginMode?: MarginMode;
   /** Per-window totals. Missing slots settle zero. An absent or empty array uses hourly funding. */
-  readonly funding?: readonly (number | null)[];
+  readonly funding?: readonly (number | null | undefined)[] | undefined;
   /** Mark prices per bar; falls back to the bar close when absent. */
   readonly marks?: readonly number[];
   /** Index prices per bar; null in the frame when absent. */

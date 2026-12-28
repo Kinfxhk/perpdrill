@@ -238,7 +238,9 @@ describe("hourly versus scheduled funding", () => {
   });
 
   it("uses hourly funding for an empty schedule but treats a missing slot or zero as no charge", () => {
+    expect(checked({ ...session, funding: undefined }).fundingPaid).toBe(250);
     expect(checked({ ...session, funding: [] }).fundingPaid).toBe(250);
+    expect(checked({ ...session, funding: [null, undefined, 0.04] }).fundingPaid).toBe(0);
     const zero = checked({ ...session, funding: [null, 0] });
     expect(zero.fundingSettlement).toBe(0);
     expect(zero.fundingPaid).toBe(0);
@@ -327,6 +329,24 @@ describe("maintenance at the known closing mark", () => {
     expect(frame.fundingPaid).toBe(1000);
     expect(frame.carryPaid).toBe(1000);
     expect(frame.cash).toBe(7500);
+  });
+
+  it("books entry fees and funding once when the closing mark liquidates a limit fill", () => {
+    const frame = checked({
+      ...session,
+      preset: preset({ takerBps: 10, makerBps: 0 }),
+      actions: [{ ...entry, kind: "limit", price: 100 }],
+      marks: [100, 100, 94, 100],
+      funding: [null, 0.04, 0.04, 0.04],
+      cursor: 3,
+    });
+    // The first settlement precedes the limit fill and the last follows liquidation.
+    const notional = 2500 / (0.1 + 0.001);
+    expect(frame.fills.map((f) => f.kind)).toEqual(["limit", "liquidation"]);
+    expect(frame.feesPaid).toBeCloseTo(notional * 0.001);
+    expect(frame.fundingPaid).toBeCloseTo(notional * 0.04);
+    expect(frame.carryPaid).toBe(frame.fundingPaid);
+    expect(frame.cash).toBeCloseTo(10000 - notional * (0.001 + 0.04 + 0.06));
   });
 
   it("checks only the remaining quantity after a partial close", () => {
