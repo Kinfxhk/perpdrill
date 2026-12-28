@@ -116,7 +116,7 @@ export type PendingOrderInfo = {
 export type Frame = {
   readonly barIndex: number;
   readonly timeMs: number;
-  /** Bar close. Orders fill on it; intrabar triggers use high/low. */
+  /** Closing mark (defaults to bar close). Intrabar triggers use high/low. */
   readonly mark: number;
   readonly cash: number;
   readonly equity: number;
@@ -161,8 +161,8 @@ export type SessionInput = {
   readonly cursor: number;
   /** Cross margin counts the free cash toward the liquidation cushion. */
   readonly marginMode?: MarginMode;
-  /** Per-window funding totals at their settlement bars (null elsewhere). */
-  readonly funding?: readonly (number | null)[];
+  /** Per-window totals. Missing slots settle zero. An absent or empty array uses hourly funding. */
+  readonly funding?: readonly (number | null | undefined)[] | undefined;
   /** Mark prices per bar; falls back to the bar close when absent. */
   readonly marks?: readonly number[];
   /** Index prices per bar; null in the frame when absent. */
@@ -295,6 +295,7 @@ export function replaySession(input: SessionInput): Frame {
   }
   const cursor = Math.min(Math.max(input.cursor, 0), input.series.length - 1);
   const marginMode: MarginMode = input.marginMode ?? "isolated";
+  const hasSchedule = Array.isArray(input.funding) && input.funding.length > 0;
   const starting = input.preset?.startingBalanceUsd ?? PRACTICE_STARTING_BALANCE_USD;
   const takerBps = resolvedTakerBps(input.preset);
   const useUPnL = includeUnrealized(input.preset);
@@ -413,6 +414,20 @@ export function replaySession(input: SessionInput): Frame {
     }
   };
 
+  const checkMaintenance = (index: number, bar: Bar, mark: number): void => {
+    if (position === null) {
+      return;
+    }
+    const upnl = unrealizedPnl(position.side, position.qty, position.entry, mark);
+    const buffer = marginMode === "cross" ? cash : 0;
+    const equity = buffer + position.isolatedMargin + upnl;
+    // Also honour an exact touch of the solved price despite PnL rounding.
+    if (equity <= maintenanceMargin(position.initialMargin) || mark === position.liqPrice) {
+      exit(index, bar, "liquidation", mark);
+      liquidated = true;
+    }
+  };
+
   const runIntrabarExits = (index: number, bar: Bar, refPrice: number): void => {
     if (position === null || liquidated || propBreach !== null) {
       return;
@@ -507,7 +522,7 @@ export function replaySession(input: SessionInput): Frame {
               notional,
               hours,
               position.side,
-              input.funding?.[index] ?? null,
+              hasSchedule ? (input.funding?.[index] ?? 0) : null,
             )
           : 0;
       const cost = swap + funding;
@@ -611,13 +626,16 @@ export function replaySession(input: SessionInput): Frame {
       }
     }
 
-    const frozen = liquidated || propBreach !== null;
     const price = bar.close;
     const mark = input.marks?.[index] ?? price;
+    // A stop-entry may follow the adverse extreme, but always precedes
+    // this mark. Settle it and any carried position before close orders.
+    checkMaintenance(index, bar, mark);
     for (const action of input.actions) {
       if (action.barIndex !== index) {
         continue;
       }
+      const frozen = liquidated || propBreach !== null;
       switch (action.kind) {
         case "open": {
           if (frozen) {
@@ -736,6 +754,7 @@ export function replaySession(input: SessionInput): Frame {
           });
           // A market entry cancels working orders.
           pending = [];
+          checkMaintenance(index, bar, mark);
           break;
         }
         case "limit":
@@ -809,6 +828,7 @@ export function replaySession(input: SessionInput): Frame {
             continue;
           }
           exitPart(index, bar, "close", quote.fillPrice, fraction);
+          checkMaintenance(index, bar, mark);
           break;
         }
         case "bracket": {

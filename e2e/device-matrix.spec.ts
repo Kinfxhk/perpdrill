@@ -168,6 +168,34 @@ test.describe("chart controls", () => {
     await expect(page.locator(".chart-pane")).toHaveCount(1);
   });
 
+  test("keeps an entry at the last price and separates their axis labels", async ({ page }) => {
+    const ticket = page.locator(".workspace > .ticket");
+    await ticket.locator(".ticket-slippage summary").click();
+    await ticket.locator("#est-slip").fill("0");
+    await ticket.locator("#est-slip").blur();
+    await ticket.getByRole("button", { name: "Buy / Long", exact: true }).click();
+
+    const chart = page.locator(".chart-svg");
+    await expect(chart.locator(".line-entry")).toHaveCount(1);
+    const lastY = await chart.locator(".last-price").getAttribute("y1");
+    expect(await chart.locator(".line-entry").getAttribute("y1")).toBe(lastY);
+    await expect(chart.locator(".chart-label-leader").first()).toBeAttached();
+    const labels = await chart
+      .locator(".chart-label, .last-price-text, .price-tick")
+      .evaluateAll((nodes) =>
+        nodes
+          .map((node) => node.getBoundingClientRect())
+          .sort((a, b) => a.top - b.top)
+          .map(({ top, bottom }) => ({ top, bottom })),
+      );
+    expect(labels.length).toBeGreaterThanOrEqual(2);
+    let previousBottom = 0;
+    for (const label of labels) {
+      expect(label.top).toBeGreaterThanOrEqual(previousBottom);
+      previousBottom = label.bottom;
+    }
+  });
+
   test("zooms the chart with the wheel", async ({ page }) => {
     // Zoom changes the bar spacing, so the candle width is the observable.
     const candle = page.locator(".chart-svg rect.candle-up, .chart-svg rect.candle-down").first();
