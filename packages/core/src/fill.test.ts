@@ -7,6 +7,39 @@ import {
 } from "./index.ts";
 
 describe("slippage gate and trading-power sizing", () => {
+  it.each([
+    ["long", 65],
+    ["short", 135],
+  ] as const)("includes unspent cash in the %s cross liquidation quote", (side, price) => {
+    const quote = quoteOpen({
+      side,
+      marginMode: "cross",
+      leverage: 10,
+      powerPct: 25,
+      cash: 10_000,
+      mark: 100,
+      takerBps: 0,
+      slipToleranceBps: 75,
+      realizedImpactBps: 0,
+    });
+    // ($7,500 free + $2,500 margin - $1,250 maintenance) / 250 units = $35.
+    expect(quote).toMatchObject({ ok: true, liqPrice: price, liqDistance: 0.35 });
+  });
+
+  it.each([1e-308, Number.MAX_VALUE])("rejects quantity or liquidation overflow at %s", (mark) => {
+    const quote = quoteOpen({
+      side: "short",
+      leverage: 10,
+      powerPct: 100,
+      cash: 2500,
+      mark,
+      takerBps: 0,
+      slipToleranceBps: 75,
+      realizedImpactBps: 0,
+    });
+    expect(quote.ok).toBe(false);
+  });
+
   it("rejects when realized impact is above the majors tolerance", () => {
     const rejected = quoteOpen({
       side: "long",

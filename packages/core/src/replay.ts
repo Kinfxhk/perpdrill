@@ -105,6 +105,8 @@ export type Phase = "practice" | "target" | "drawdown" | "daily" | "liquidated";
 
 /** A working limit/stop order the engine still holds at the cursor. */
 export type PendingOrderInfo = {
+  /** Index in the actions used to replay this frame, even for identical orders. */
+  readonly actionIndex: number;
   readonly kind: "limit" | "stop";
   readonly side: Side;
   readonly price: number;
@@ -188,6 +190,7 @@ type WorkingPosition = {
 /** A limit/stop order waiting for its price. Single-position desk: any market
     open cancels all of them; cancelling an order removes its action. */
 type WorkingOrder = {
+  actionIndex: number;
   kind: "limit" | "stop";
   side: Side;
   price: number;
@@ -428,12 +431,18 @@ export function replaySession(input: SessionInput): Frame {
     }
   };
 
-  const runIntrabarExits = (index: number, bar: Bar, refPrice: number): void => {
+  const runIntrabarExits = (
+    index: number,
+    bar: Bar,
+    refPrice: number,
+    midBarStop = false,
+  ): void => {
     if (position === null || liquidated || propBreach !== null) {
       return;
     }
     const long = position.side === "long";
-    const worst = long ? bar.low : bar.high;
+    // A stop triggered on the way to the favourable extreme missed the earlier adverse wick.
+    const worst = midBarStop ? refPrice : long ? bar.low : bar.high;
     const best = long ? bar.high : bar.low;
     const openedPastTarget =
       position.takeProfit !== null &&
@@ -537,11 +546,12 @@ export function replaySession(input: SessionInput): Frame {
         const paid = fromCash + fromMargin;
         carryPaid += paid;
         fundingPaid += funding > 0 ? paid : funding;
-        if (unpaid > 0 || position.isolatedMargin <= maintenanceMargin(position.initialMargin)) {
+        if (unpaid > 0) {
           exit(index, bar, "liquidation", bar.open);
           liquidated = true;
         } else {
           position.liqPrice = actualLiqPrice(position, marginMode, cash);
+          checkMaintenance(index, bar, bar.open);
         }
       } else if (cost < 0) {
         cash += -cost;
@@ -576,6 +586,7 @@ export function replaySession(input: SessionInput): Frame {
         }
         const quote = quoteOpen({
           side: order.side,
+          marginMode,
           leverage: order.leverage,
           powerPct: order.powerPct,
           cash,
@@ -589,7 +600,7 @@ export function replaySession(input: SessionInput): Frame {
           pending = pending.filter((item) => item !== order);
           continue;
         }
-        cash -= quote.initialMargin + quote.fee;
+        cash = quote.remainingCash;
         feesPaid += quote.fee;
         position = {
           market: input.market,
@@ -619,9 +630,10 @@ export function replaySession(input: SessionInput): Frame {
           pricePnl: 0,
         });
         pending = pending.filter((item) => item !== order);
-        if (order.kind === "limit") {
-          runIntrabarExits(index, bar, quote.fillPrice);
-        }
+        // The trigger is the market price. Entry impact only changes the position's cost.
+        checkMaintenance(index, bar, fill.price);
+        const midBarStop = order.kind === "stop" && fill.price !== bar.open;
+        runIntrabarExits(index, bar, fill.price, midBarStop);
         break;
       }
     }
@@ -631,8 +643,9 @@ export function replaySession(input: SessionInput): Frame {
     // A stop-entry may follow the adverse extreme, but always precedes
     // this mark. Settle it and any carried position before close orders.
     checkMaintenance(index, bar, mark);
-    for (const action of input.actions) {
-      if (action.barIndex !== index) {
+    for (let actionIndex = 0; actionIndex < input.actions.length; actionIndex += 1) {
+      const action = input.actions[actionIndex];
+      if (action?.barIndex !== index) {
         continue;
       }
       const frozen = liquidated || propBreach !== null;
@@ -659,6 +672,7 @@ export function replaySession(input: SessionInput): Frame {
           const quoteFor = (balance: number) =>
             quoteOpen({
               side: action.side,
+              marginMode,
               leverage: action.leverage,
               powerPct: action.powerPct,
               cash: balance,
@@ -704,7 +718,7 @@ export function replaySession(input: SessionInput): Frame {
             rejects.push({ barIndex: index, reason: "invalid-bracket" });
             continue;
           }
-          cash -= quote.initialMargin + quote.fee;
+          cash = quote.remainingCash;
           feesPaid += quote.fee;
           if (position !== null && position.side === action.side) {
             // Same side adds: average entry and stack the margin.
@@ -791,6 +805,7 @@ export function replaySession(input: SessionInput): Frame {
             continue;
           }
           pending.push({
+            actionIndex,
             kind,
             side: action.side,
             price: action.price,
@@ -868,7 +883,7 @@ export function replaySession(input: SessionInput): Frame {
             ? "max-dd"
             : null;
       if (breach !== null) {
-        exit(index, bar, "breach", price);
+        exit(index, bar, "breach", mark);
         propBreach = breach;
       }
     }
@@ -946,6 +961,7 @@ export function replaySession(input: SessionInput): Frame {
       liquidated || propBreach !== null
         ? []
         : pending.map((order) => ({
+            actionIndex: order.actionIndex,
             kind: order.kind,
             side: order.side,
             price: order.price,

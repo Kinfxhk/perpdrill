@@ -409,19 +409,27 @@ function costKey(model: PracticePreset["costModel"] | "off"): MessageKey {
   }
 }
 
-function healthRatio(frame: Frame): number {
+function healthRatio(frame: Frame, marginMode: DeskState["marginMode"]): number {
   if (frame.position === null || frame.positionEquity === null) {
     return 1;
   }
-  const cushion = frame.position.initialMargin - frame.maintenance;
+  const buffer = marginMode === "cross" ? frame.cash : 0;
+  const cushion = buffer + frame.position.initialMargin - frame.maintenance;
   if (cushion <= 0) {
     return 0;
   }
-  return Math.min(1, Math.max(0, (frame.positionEquity - frame.maintenance) / cushion));
+  return Math.min(1, Math.max(0, (buffer + frame.positionEquity - frame.maintenance) / cushion));
 }
 
 export function mountDesk(root: HTMLElement): void {
   const stored = readStoredSetup();
+  let dailyStorage: Storage | null;
+  try {
+    dailyStorage = window.localStorage;
+  } catch {
+    // Accessing the storage object itself can throw when persistence is blocked.
+    dailyStorage = null;
+  }
   // A shared challenge link lands on that frozen round, not on the stored setup.
   const linked = challengeFromSearch(window.location.search);
   const opening = linked === null ? stored : challengeSetup(linked, stored);
@@ -431,7 +439,7 @@ export function mountDesk(root: HTMLElement): void {
     screen: "setup",
     setup: opening,
     challenge: linked,
-    dailyResults: readDailyResults(window.localStorage),
+    dailyResults: readDailyResults(dailyStorage),
     series: [],
     importedBars: [],
     dataLabel: null,
@@ -719,7 +727,7 @@ export function mountDesk(root: HTMLElement): void {
       equityCurve: frame.equityCurve,
       startingBalance: startingBalance(),
     });
-    state.dailyResults = writeDailyResult(window.localStorage, challenge.day, {
+    state.dailyResults = writeDailyResult(dailyStorage, challenge.day, {
       outcome,
       maxDrawdownPct: metrics.maxDrawdownPct,
       bars: Math.max(0, state.cursor - firstCursor()),
@@ -1020,6 +1028,15 @@ export function mountDesk(root: HTMLElement): void {
     render();
   };
 
+  const cancelOrder = (actionIndex: number): void => {
+    // Playback can fill an order between pointer-down and the click.
+    if (!currentFrame().pendingOrders.some((order) => order.actionIndex === actionIndex)) {
+      return;
+    }
+    state.actions = state.actions.filter((_, index) => index !== actionIndex);
+    render();
+  };
+
   const parsePrice = (text: string): number | null => {
     const value = Number(text.trim().replace(/,/g, ""));
     return text.trim().length === 0 || !Number.isFinite(value) || value <= 0 ? null : value;
@@ -1198,6 +1215,7 @@ export function mountDesk(root: HTMLElement): void {
       frame.position === null
         ? quoteOpen({
             side: state.side,
+            marginMode: state.marginMode,
             leverage: state.leverage,
             powerPct: state.powerPct,
             cash: frame.available,
@@ -1212,7 +1230,7 @@ export function mountDesk(root: HTMLElement): void {
         ? null
         : quoteClose({
             side: frame.position.side,
-            qty: frame.position.qty,
+            qty: frame.position.qty * (state.closePct / 100),
             entry: frame.position.entry,
             mark: frame.mark,
             takerBps,
@@ -2735,7 +2753,7 @@ export function mountDesk(root: HTMLElement): void {
 
     const percents = pctChips();
 
-    const ratio = healthRatio(view.frame);
+    const ratio = healthRatio(view.frame, state.marginMode);
     const meter = el(
       "div",
       {
@@ -2906,13 +2924,7 @@ export function mountDesk(root: HTMLElement): void {
                       className: "mono",
                       text: `${t(`type.${order.kind}`)} ${order.side === "long" ? t("side.long") : t("side.short")} @ ${view.money(order.price)}`,
                     }),
-                    actionButton(t("orders.cancel"), "ghost", () => {
-                      state.actions = state.actions.filter(
-                        (item) =>
-                          !(item.kind === order.kind && item.barIndex === order.placedAtBar),
-                      );
-                      render();
-                    }),
+                    actionButton(t("orders.cancel"), "ghost", () => cancelOrder(order.actionIndex)),
                   ]),
                 ),
               ]),
@@ -3181,12 +3193,9 @@ export function mountDesk(root: HTMLElement): void {
               el("td", { className: "mono", text: money(order.price) }),
               el("td", { className: "mono", text: String(order.placedAtBar + 1) }),
               el("td", {}, [
-                actionButton(t("orders.cancel"), "ghost table-action", () => {
-                  state.actions = state.actions.filter(
-                    (item) => !(item.kind === order.kind && item.barIndex === order.placedAtBar),
-                  );
-                  render();
-                }),
+                actionButton(t("orders.cancel"), "ghost table-action", () =>
+                  cancelOrder(order.actionIndex),
+                ),
               ]),
             ]),
           );
