@@ -27,6 +27,22 @@ describe("monteCarlo", () => {
     expect(result.maxDrawdownP50).toBeNull();
   });
 
+  it.each([0, -1, 0.5, NaN])("reports no estimates for %s samples", (samples) => {
+    const result = monteCarlo({
+      netPnls: pnls,
+      startingBalance: 1000,
+      floor: 900,
+      seed: 7,
+      samples,
+    });
+    expect(result).toEqual({
+      samples: 0,
+      breachProbability: null,
+      maxDrawdownP50: null,
+      maxDrawdownP95: null,
+    });
+  });
+
   it("always breaches a floor at the starting balance when trades lose", () => {
     const result = monteCarlo({
       netPnls: [-10, -20, -30],

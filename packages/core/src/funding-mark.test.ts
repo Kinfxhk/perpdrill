@@ -222,6 +222,30 @@ function checked(input: Parameters<typeof replaySession>[0]) {
 }
 
 describe("hourly versus scheduled funding", () => {
+  it.each([
+    ["long", 0.06, 103, 101],
+    ["short", -0.06, 97, 99],
+  ] as const)(
+    "counts unrealized gains toward maintenance after a %s pays funding",
+    (side, rate, price, liq) => {
+      const input = {
+        ...session,
+        series: [flat(0), flat(1, price), flat(2, liq)],
+        actions: [{ ...entry, side, powerPct: 100 }],
+        funding: [null, rate],
+      } as const;
+      const frame = checked(input);
+      // $10,000 margin - $6,000 funding + 1,000 × $3 gain is above $5,000 maintenance.
+      expect(frame.fundingPaid).toBe(6000);
+      expect(frame.positionEquity).toBe(7000);
+      expect(frame.maintenance).toBe(5000);
+      expect(frame.liqPrice).toBe(liq);
+      const touched = checked({ ...input, cursor: 2 });
+      expect(touched.fills.at(-1)).toMatchObject({ kind: "liquidation", price: liq, barIndex: 2 });
+      expect(touched.cash).toBe(5000);
+    },
+  );
+
   it.each(["long", "short"] as const)("settles a four-hour window once for a %s", (side) => {
     const actions = [{ ...entry, side }];
     const sign = side === "long" ? 1 : -1;
@@ -262,6 +286,33 @@ describe("hourly versus scheduled funding", () => {
 });
 
 describe("maintenance at the known closing mark", () => {
+  it.each([
+    ["open", 3],
+    ["limit", 5],
+  ] as const)("leaves zero cash after a full-power %s with fees", (kind, leverage) => {
+    const full = { ...entry, kind, powerPct: 100, leverage, price: 100 } as const;
+    const frame = checked({
+      ...session,
+      preset: preset({ costModel: "off", takerBps: 5 }),
+      actions: [full, { ...entry, barIndex: 1 }],
+    });
+    // The fee and margin together spend the entire balance, even with rounding.
+    expect(frame.cash).toBe(0);
+    expect(frame.fills).toHaveLength(1);
+    expect(frame.rejects).toEqual([{ barIndex: 1, reason: "insufficient-cash" }]);
+  });
+
+  it("settles a drawdown breach at the mark that triggered it", () => {
+    const frame = checked({
+      ...session,
+      preset: preset({ costModel: "off", maxDrawdownPct: 5 }),
+      marks: [100, 98],
+    });
+    expect(frame.phase).toBe("drawdown");
+    expect(frame.fills.at(-1)).toMatchObject({ kind: "breach", price: 98, pricePnl: -500 });
+    expect(frame.equity).toBe(9500);
+  });
+
   it("liquidates a stop-entry at the close and freezes same-bar and later orders", () => {
     const input = {
       ...session,

@@ -116,6 +116,48 @@ describe("limit and stop orders", () => {
     expect(frame.pendingOrders[0]?.kind).toBe("stop");
   });
 
+  it.each([
+    ["long", 102, 105, 99.75],
+    ["short", 98, 95, 99.75],
+  ] as const)(
+    "liquidates a gapped %s stop-entry before a same-bar recovery",
+    (side, trigger, price, liq) => {
+      const frame = replaySession({
+        market: "SYNTH-IDX1",
+        series: [bar(0, 100, 100, 100, 100), bar(1, price, 106, 94, price)],
+        preset: null,
+        actions: [{ ...stop(0, trigger, side), realizedImpactBps: 0 }],
+        cursor: 1,
+      });
+      // With 10x leverage, maintenance is reached 5% away from the opening fill.
+      expect(frame.fills.map((fill) => [fill.kind, fill.price])).toEqual([
+        ["stop-entry", price],
+        ["liquidation", liq],
+      ]);
+      expect(frame.liquidated).toBe(true);
+    },
+  );
+
+  it("takes profit beyond an intrabar stop-entry without replaying the earlier low", () => {
+    const frame = run([{ ...stop(0, 108), stopLoss: 106, takeProfit: 109 }], 1);
+    expect(frame.fills.at(-1)).toMatchObject({ kind: "take-profit", price: 109 });
+    expect(frame.position).toBeNull();
+  });
+
+  it("checks maintenance on the stop trigger before a favourable move", () => {
+    const frame = replaySession({
+      market: "SYNTH-IDX1",
+      series: [bar(0, 101, 101, 101, 101), bar(1, 101, 101, 98, 99)],
+      preset: null,
+      actions: [
+        { ...stop(0, 100, "short"), leverage: 50, slipToleranceBps: 100, realizedImpactBps: 100 },
+      ],
+      cursor: 1,
+    });
+    // Selling at 99 puts the 50x short's liquidation price at 99.99, below the trigger.
+    expect(frame.fills.at(-1)).toMatchObject({ kind: "liquidation", price: 100 });
+  });
+
   it("rejects an invalid price", () => {
     const frame = run([limit(0, 0)], 3);
     expect(frame.pendingOrders).toHaveLength(0);

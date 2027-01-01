@@ -8,6 +8,7 @@ import {
   TEACHING_MIN_LEVERAGE,
 } from "./constants.ts";
 import { isBuyingPowerPct } from "./types.ts";
+import type { MarginMode } from "./replay.ts";
 import {
   estimatedLiqPrice,
   initialMargin,
@@ -38,6 +39,7 @@ export type SlipSettings = {
 
 export type OpenQuoteInput = SlipSettings & {
   readonly side: Side;
+  readonly marginMode?: MarginMode;
   readonly leverage: number;
   readonly powerPct: number;
   readonly cash: number;
@@ -52,6 +54,7 @@ export type OpenQuote =
       readonly qty: number;
       readonly notional: number;
       readonly fee: number;
+      readonly remainingCash: number;
       readonly initialMargin: number;
       readonly maintenance: number;
       readonly liqPrice: number;
@@ -142,17 +145,26 @@ export function quoteOpen(input: OpenQuoteInput): OpenQuote {
   const qty = notional / fillPrice;
   const fee = notional * feeRate;
   const margin = initialMargin(notional, input.leverage);
-  if (qty <= 0 || margin + fee > input.cash + 1e-8) {
+  if (!Number.isFinite(qty) || qty <= 0 || margin + fee > input.cash + 1e-8) {
     return { ok: false, reason: "insufficient-cash" };
   }
   const maintenance = maintenanceMargin(margin);
-  const liqPrice = estimatedLiqPrice(fillPrice, input.leverage, input.side);
+  // Subtract the budget once. Adding rounded margin and fee can leave dust at 100%.
+  const remainingCash = input.cash - spend;
+  const buffer = input.marginMode === "cross" ? remainingCash : 0;
+  const liqPrice =
+    estimatedLiqPrice(fillPrice, input.leverage, input.side) -
+    (sideSign(input.side) * buffer) / qty;
+  if (!Number.isFinite(liqPrice)) {
+    return { ok: false, reason: "invalid-price" };
+  }
   return {
     ok: true,
     fillPrice,
     qty,
     notional,
     fee,
+    remainingCash,
     initialMargin: margin,
     maintenance,
     liqPrice,

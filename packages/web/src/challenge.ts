@@ -155,9 +155,9 @@ function parseResult(value: unknown): ChallengeResult | null {
   return { outcome: outcome as ChallengeOutcome, maxDrawdownPct, bars };
 }
 
-export function readDailyResults(storage: Storage): DailyResults {
+export function readDailyResults(storage: Storage | null): DailyResults {
   try {
-    const raw: unknown = JSON.parse(storage.getItem(RESULTS_KEY) ?? "{}");
+    const raw: unknown = JSON.parse(storage?.getItem(RESULTS_KEY) ?? "{}");
     if (typeof raw !== "object" || raw === null) {
       return {};
     }
@@ -176,7 +176,7 @@ export function readDailyResults(storage: Storage): DailyResults {
 
 /** One ranked attempt per day: an existing result is never overwritten. */
 export function writeDailyResult(
-  storage: Storage,
+  storage: Storage | null,
   day: string,
   result: ChallengeResult,
 ): DailyResults {
@@ -193,7 +193,7 @@ export function writeDailyResult(
     }
   }
   try {
-    storage.setItem(RESULTS_KEY, JSON.stringify(pruned));
+    storage?.setItem(RESULTS_KEY, JSON.stringify(pruned));
   } catch {
     // Storage is optional; the desk still runs.
   }

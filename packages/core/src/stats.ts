@@ -22,8 +22,9 @@ export function monteCarlo(input: {
   readonly seed: number;
   readonly samples?: number;
 }): MonteCarloResult {
-  const samples = input.samples ?? 1000;
-  if (input.netPnls.length === 0 || input.startingBalance <= 0) {
+  const requested = input.samples ?? 1000;
+  const samples = Number.isSafeInteger(requested) && requested > 0 ? requested : 0;
+  if (samples === 0 || input.netPnls.length === 0 || input.startingBalance <= 0) {
     return { breachProbability: null, maxDrawdownP50: null, maxDrawdownP95: null, samples };
   }
   const rng = createRng(input.seed);
