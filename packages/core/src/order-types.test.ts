@@ -339,4 +339,51 @@ describe("stop entry followed by a close beyond its bracket", () => {
     });
     expect(frame.fills.map((fill) => fill.kind)).toEqual(["stop-entry", "take-profit"]);
   });
+
+  it.each([
+    ["long", bar(1, 99.5, 100.5, 98.5, 98.99), 100, 99, 99.01],
+    ["short", bar(1, 100.5, 101.5, 99.5, 101.01), 100, 101, 100.99],
+  ] as const)("honours a %s stop at liqPrice when an independent closing mark avoids liquidation", (side, next, price, sl, mark) => {
+    const frame = replaySession({
+      market: "SYNTH-IDX1",
+      series: [bar(0, 100, 100, 100, 100), next],
+      marks: [100, mark],
+      preset: null,
+      actions: [
+        {
+          ...stop(0, price, side),
+          leverage: 50,
+          stopLoss: sl,
+          realizedImpactBps: 0,
+        },
+      ],
+      cursor: 1,
+    });
+    expect(frame.fills.map((fill) => [fill.kind, fill.price])).toEqual([
+      ["stop-entry", price],
+      ["stop", sl],
+    ]);
+    expect(frame.position).toBeNull();
+    expect(frame.liquidated).toBe(false);
+  });
+
+  it("still liquidates at the closing mark when both close and mark breach liquidation before SL", () => {
+    const frame = replaySession({
+      market: "SYNTH-IDX1",
+      series: [bar(0, 100, 100, 100, 100), bar(1, 99.5, 100.5, 98.5, 98.5)],
+      marks: [100, 98.5],
+      preset: null,
+      actions: [
+        {
+          ...stop(0, 100, "long"),
+          leverage: 50,
+          stopLoss: 98.6,
+          realizedImpactBps: 0,
+        },
+      ],
+      cursor: 1,
+    });
+    expect(frame.fills.map((fill) => fill.kind)).toEqual(["stop-entry", "liquidation"]);
+    expect(frame.liquidated).toBe(true);
+  });
 });

@@ -417,15 +417,19 @@ export function replaySession(input: SessionInput): Frame {
     }
   };
 
-  const checkMaintenance = (index: number, bar: Bar, mark: number): void => {
+  const maintenanceTriggeredAt = (mark: number): boolean => {
     if (position === null) {
-      return;
+      return false;
     }
     const upnl = unrealizedPnl(position.side, position.qty, position.entry, mark);
     const buffer = marginMode === "cross" ? cash : 0;
     const equity = buffer + position.isolatedMargin + upnl;
     // Also honour an exact touch of the solved price despite PnL rounding.
-    if (equity <= maintenanceMargin(position.initialMargin) || mark === position.liqPrice) {
+    return equity <= maintenanceMargin(position.initialMargin) || mark === position.liqPrice;
+  };
+
+  const checkMaintenance = (index: number, bar: Bar, mark: number): void => {
+    if (maintenanceTriggeredAt(mark)) {
       exit(index, bar, "liquidation", mark);
       liquidated = true;
     }
@@ -436,6 +440,7 @@ export function replaySession(input: SessionInput): Frame {
     bar: Bar,
     refPrice: number,
     midBarStop = false,
+    closingMark = bar.close,
   ): void => {
     if (position === null || liquidated || propBreach !== null) {
       return;
@@ -460,7 +465,9 @@ export function replaySession(input: SessionInput): Frame {
       position.takeProfit !== null &&
       (long ? refPrice >= position.takeProfit : refPrice <= position.takeProfit);
     const liqPrice = position.liqPrice;
-    // After a mid-bar stop entry, liquidation stays with the closing maintenance check.
+    // After a mid-bar stop entry, liquidation stays with the closing maintenance check;
+    // only defer crossed stops/floors beyond liqPrice when that closing mark will actually liquidate.
+    const closeLiquidates = midBarStop && maintenanceTriggeredAt(closingMark);
     const candidates: Trigger[] = midBarStop ? [] : [{ price: liqPrice, kind: "liquidation" }];
     if (position.stopLoss !== null) {
       candidates.push({ price: position.stopLoss, kind: "stop" });
@@ -478,17 +485,19 @@ export function replaySession(input: SessionInput): Frame {
       .filter(
         (item) => Number.isFinite(item.price) && (long ? worst <= item.price : worst >= item.price),
       )
-      .filter((item) => !midBarStop || (long ? item.price > liqPrice : item.price < liqPrice))
+      .filter((item) => !closeLiquidates || (long ? item.price > liqPrice : item.price < liqPrice))
       .sort((a, b) => (long ? b.price - a.price : a.price - b.price))[0];
     if (openedPastTarget) {
       exit(index, bar, "take-profit", refPrice);
     } else if (hit !== undefined) {
       // A gap through the trigger fills at the reference price.
       const level = long ? Math.min(hit.price, refPrice) : Math.max(hit.price, refPrice);
-      // If that gap also passes liquidation, the venue liquidates first.
-      const kind = (long ? level <= position.liqPrice : level >= position.liqPrice)
-        ? "liquidation"
-        : hit.kind;
+      // If that gap also passes liquidation, the venue liquidates first (unless a mid-bar stop's closing mark is safe).
+      const kind =
+        (!midBarStop || closeLiquidates) &&
+        (long ? level <= position.liqPrice : level >= position.liqPrice)
+          ? "liquidation"
+          : hit.kind;
       switch (kind) {
         case "stop":
           exit(index, bar, "stop", closePriceFromMark(level, position.side, position.impactBps));
@@ -648,7 +657,7 @@ export function replaySession(input: SessionInput): Frame {
         // The trigger is the market price. Entry impact only changes the position's cost.
         checkMaintenance(index, bar, fill.price);
         const midBarStop = order.kind === "stop" && fill.price !== bar.open;
-        runIntrabarExits(index, bar, fill.price, midBarStop);
+        runIntrabarExits(index, bar, fill.price, midBarStop, input.marks?.[index] ?? bar.close);
         break;
       }
     }
