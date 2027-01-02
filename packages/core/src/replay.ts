@@ -441,13 +441,27 @@ export function replaySession(input: SessionInput): Frame {
       return;
     }
     const long = position.side === "long";
-    // A stop triggered on the way to the favourable extreme missed the earlier adverse wick.
-    const worst = midBarStop ? refPrice : long ? bar.low : bar.high;
     const best = long ? bar.high : bar.low;
+    // A stop triggered on the way to the favourable extreme missed the earlier adverse wick.
+    // Unless the target was reached first, the path on to the close still follows the fill.
+    const targetAhead =
+      position.takeProfit !== null &&
+      (long ? best >= position.takeProfit : best <= position.takeProfit);
+    const worst = !midBarStop
+      ? long
+        ? bar.low
+        : bar.high
+      : targetAhead
+        ? refPrice
+        : long
+          ? Math.min(refPrice, bar.close)
+          : Math.max(refPrice, bar.close);
     const openedPastTarget =
       position.takeProfit !== null &&
       (long ? refPrice >= position.takeProfit : refPrice <= position.takeProfit);
-    const candidates: Trigger[] = [{ price: position.liqPrice, kind: "liquidation" }];
+    const liqPrice = position.liqPrice;
+    // After a mid-bar stop entry, liquidation stays with the closing maintenance check.
+    const candidates: Trigger[] = midBarStop ? [] : [{ price: liqPrice, kind: "liquidation" }];
     if (position.stopLoss !== null) {
       candidates.push({ price: position.stopLoss, kind: "stop" });
     }
@@ -464,6 +478,7 @@ export function replaySession(input: SessionInput): Frame {
       .filter(
         (item) => Number.isFinite(item.price) && (long ? worst <= item.price : worst >= item.price),
       )
+      .filter((item) => !midBarStop || (long ? item.price > liqPrice : item.price < liqPrice))
       .sort((a, b) => (long ? b.price - a.price : a.price - b.price))[0];
     if (openedPastTarget) {
       exit(index, bar, "take-profit", refPrice);

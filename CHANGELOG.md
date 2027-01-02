@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A stop entry filled mid-bar now honours its stop loss and the drawdown floors
+  when the same bar closes beyond them without reaching its target. Previously
+  the position survived that bar with its stop already crossed.
+
 - Public synthetic sample ids are SYNTH-IDX1, SYNTH-METAL1, SYNTH-IDX2, and
   SYNTH-BTC. Saved setups that still store a previous sample id resolve through
   an internal legacy alias map. The desk, presets, and docs show the current

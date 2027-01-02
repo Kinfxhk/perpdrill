@@ -273,7 +273,7 @@ describe("limit and stop orders", () => {
   });
 
   it("stops out a limit fill on the same bar when adverse extreme hits stop, but not a stop-entry", () => {
-    const sameBarSeries: readonly Bar[] = [bar(0, 100, 102, 98, 100), bar(1, 105, 110, 90, 95)];
+    const sameBarSeries: readonly Bar[] = [bar(0, 100, 102, 98, 100), bar(1, 105, 110, 90, 109)];
     const limitWithStop = replaySession({
       market: "SYNTH-IDX1",
       series: sameBarSeries,
@@ -287,7 +287,7 @@ describe("limit and stop orders", () => {
     expect(limitWithStop.position).toBeNull();
 
     // At 3x the low touches liquidation (90) and crosses SL (99), but could
-    // precede the trigger at 108. Only the known close (95) tests maintenance.
+    // precede the trigger at 108. The close (109) stays above the stop.
     const stopWithStop = replaySession({
       market: "SYNTH-IDX1",
       series: sameBarSeries,
@@ -298,5 +298,45 @@ describe("limit and stop orders", () => {
     expect(stopWithStop.fills.map((f) => f.kind)).toEqual(["stop-entry"]);
     expect(stopWithStop.position).not.toBeNull();
     expect(stopWithStop.position?.entry).toBe(108);
+  });
+});
+
+describe("stop entry followed by a close beyond its bracket", () => {
+  const replay = (next: Bar, action: SessionAction) =>
+    replaySession({
+      market: "SYNTH-IDX1",
+      series: [bar(0, 100, 100, 100, 100), next],
+      preset: null,
+      actions: [action],
+      cursor: 1,
+    });
+
+  it.each([
+    ["long", bar(1, 100, 106, 94, 95), 102, 97, 110],
+    ["short", bar(1, 100, 106, 94, 105), 98, 103, 90],
+  ] as const)("stops out a %s on the fill bar", (side, next, price, sl, tp) => {
+    const frame = replay(next, {
+      ...stop(0, price, side),
+      leverage: 2,
+      stopLoss: sl,
+      takeProfit: tp,
+      realizedImpactBps: 0,
+    });
+    expect(frame.fills.map((fill) => [fill.kind, fill.price])).toEqual([
+      ["stop-entry", price],
+      ["stop", sl],
+    ]);
+    expect(frame.position).toBeNull();
+  });
+
+  it("still takes profit when the close holds above the stop", () => {
+    const frame = replay(bar(1, 100, 106, 94, 104), {
+      ...stop(0, 102),
+      leverage: 2,
+      stopLoss: 97,
+      takeProfit: 105,
+      realizedImpactBps: 0,
+    });
+    expect(frame.fills.map((fill) => fill.kind)).toEqual(["stop-entry", "take-profit"]);
   });
 });
